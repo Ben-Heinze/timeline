@@ -10,10 +10,13 @@ runs:
     - name: Install dependencies
       shell: bash
       run: npm ci
+    - name: Add sharp's WebAssembly build
+      shell: bash
+      # The app uses it on Linux (src/main/sharp.ts); npm skips it by default.
+      run: npm run setup:sharp-wasm
     - name: Rebuild native modules for Electron
       shell: bash
-      # better-sqlite3 must match Electron's ABI. sharp uses Node-API, so its
-      # prebuilt binary works as installed (no source build as on NixOS).
+      # better-sqlite3 must match Electron's ABI.
       run: npx electron-rebuild -f -w better-sqlite3 --electron-version "$(node -p "require('electron/package.json').version")"
     - name: Build
       shell: bash

@@ -11,7 +11,7 @@ const extractZip = require("extract-zip");
 const chokidar = require("chokidar");
 const child_process = require("child_process");
 const ffmpegStatic = require("ffmpeg-static");
-const sharp = require("sharp");
+const Module = require("module");
 const exifr = require("exifr");
 const exiftoolVendored = require("exiftool-vendored");
 const http = require("http");
@@ -1035,6 +1035,26 @@ function findDuplicatesByNameSize() {
   `).all();
   return rows.map((r) => ({ key: r.key, count: r.count, entryIds: r.ids.split(",").map(Number) }));
 }
+const req = Module.createRequire(__filename);
+function useWasmBinding() {
+  if (process.platform !== "linux" || process.env.TIMELINE_SHARP === "native") return;
+  const bindingPath = req.resolve("sharp/lib/sharp.js");
+  if (req.cache[bindingPath]) return;
+  try {
+    const sharpReq = Module.createRequire(bindingPath);
+    const binding = sharpReq("@img/sharp-wasm32/sharp.node");
+    const m = new Module(bindingPath);
+    m.filename = bindingPath;
+    m.loaded = true;
+    m.exports = binding;
+    req.cache[bindingPath] = m;
+    console.log("[sharp] using the WebAssembly build");
+  } catch (err) {
+    console.warn("[sharp] WebAssembly build not available, using the native one:", err.message);
+  }
+}
+useWasmBinding();
+const sharp = req("sharp");
 function listVolumes() {
   return getDb().prepare("SELECT * FROM volumes ORDER BY label").all();
 }
@@ -4339,10 +4359,10 @@ function getMediaUrl(entryId) {
   if (!serverPort || !resolveEntryFilePath(entryId)) return null;
   return `http://127.0.0.1:${serverPort}/media/${entryId}?token=${serverToken}`;
 }
-function handleRequest$1(req, res) {
-  const url2 = new URL(req.url ?? "/", "http://127.0.0.1");
+function handleRequest$1(req2, res) {
+  const url2 = new URL(req2.url ?? "/", "http://127.0.0.1");
   const match = url2.pathname.match(/^\/media\/(\d+)$/);
-  if (req.method !== "GET" || !match || url2.searchParams.get("token") !== serverToken) {
+  if (req2.method !== "GET" || !match || url2.searchParams.get("token") !== serverToken) {
     res.writeHead(403).end();
     return;
   }
@@ -4355,7 +4375,7 @@ function handleRequest$1(req, res) {
     return;
   }
   const mime = MEDIA_MIME[path.extname(abs).toLowerCase()] ?? "application/octet-stream";
-  const range = req.headers.range?.match(/bytes=(\d+)-(\d*)/);
+  const range = req2.headers.range?.match(/bytes=(\d+)-(\d*)/);
   let start = 0;
   let end = size - 1;
   if (range) {
@@ -4755,26 +4775,26 @@ function sendMessage(res, code, message) {
   res.writeHead(code, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
   res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><body style="font:16px/1.5 system-ui,sans-serif;padding:40px;text-align:center">${message}</body>`);
 }
-function handleRequest(req, res) {
-  const url2 = new URL(req.url ?? "/", "http://localhost");
+function handleRequest(req2, res) {
+  const url2 = new URL(req2.url ?? "/", "http://localhost");
   if (!token || url2.searchParams.get("token") !== token) {
     sendMessage(res, 403, "This link has expired. On your computer, reopen “Import from phone” and scan the new QR code.");
     return;
   }
-  if (req.method === "GET" && (url2.pathname === "/" || url2.pathname === "/index.html")) {
+  if (req2.method === "GET" && (url2.pathname === "/" || url2.pathname === "/index.html")) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     res.end(renderUploadPage(token));
     return;
   }
-  if (req.method === "POST" && url2.pathname === "/upload") {
-    handleUpload(req, res).catch(() => {
+  if (req2.method === "POST" && url2.pathname === "/upload") {
+    handleUpload(req2, res).catch(() => {
       if (!res.headersSent) res.writeHead(500).end();
     });
     return;
   }
   sendMessage(res, 404, "Not found.");
 }
-async function handleUpload(req, res) {
+async function handleUpload(req2, res) {
   const reqDir = path.join(stagingDir, crypto.randomBytes(4).toString("hex"));
   await fs$1.mkdir(reqDir, { recursive: true });
   activeUploads++;
@@ -4793,7 +4813,7 @@ async function handleUpload(req, res) {
     scheduleFlush();
   };
   res.on("close", () => finish([]));
-  const bb = busboy({ headers: req.headers, limits: { fileSize: MAX_FILE_BYTES, files: MAX_FILES } });
+  const bb = busboy({ headers: req2.headers, limits: { fileSize: MAX_FILE_BYTES, files: MAX_FILES } });
   const used = /* @__PURE__ */ new Set();
   const completed = [];
   const writes = [];
@@ -4852,7 +4872,7 @@ async function handleUpload(req, res) {
     if (!res.headersSent) res.writeHead(500).end();
     finish([]);
   });
-  req.pipe(bb);
+  req2.pipe(bb);
 }
 function enqueueIngest(files, reqDirs) {
   ingestChain = ingestChain.then(() => runIngest(files, reqDirs));

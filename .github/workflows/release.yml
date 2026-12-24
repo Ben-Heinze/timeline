@@ -26,6 +26,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # On Linux the app runs sharp's WebAssembly build (src/main/sharp.ts):
+      # its native libvips crashes inside Electron there. npm skips the
+      # wasm32 package by default, so it is added here.
+      - name: Add sharp's WebAssembly build
+        if: runner.os == 'Linux'
+        run: npm run setup:sharp-wasm
+
       - name: Build and package
         run: npm run package
 
