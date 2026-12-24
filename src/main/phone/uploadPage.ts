@@ -50,6 +50,7 @@ export function renderUploadPage(token: string): string {
   var CONCURRENCY = 2;
   var list = document.getElementById('list');
   var doneMsg = document.getElementById('doneMsg');
+  var sentNew = 0, sentDup = 0;
   var picker = document.getElementById('picker');
   var queue = [];
   var active = 0;
@@ -81,6 +82,7 @@ export function renderUploadPage(token: string): string {
       upload(queue.shift());
     }
     if (active === 0 && queue.length === 0 && list.children.length && !hasError()) {
+      doneMsg.textContent = 'All uploaded: ' + sentNew + ' new' + (sentDup ? ', ' + sentDup + ' already in your library' : '') + '. Pick more or close this tab.';
       doneMsg.hidden = false;
     }
   }
@@ -103,8 +105,11 @@ export function renderUploadPage(token: string): string {
       active--;
       if (xhr.status === 200) {
         item.fill.style.width = '100%';
+        var dup = false;
+        try { dup = JSON.parse(xhr.responseText).duplicates > 0; } catch (e) {}
         item.status.className = 'status ok';
-        item.status.textContent = 'Sent';
+        item.status.textContent = dup ? 'Already in library' : 'Sent';
+        if (dup) { sentDup++; } else { sentNew++; }
       } else {
         fail(item);
       }

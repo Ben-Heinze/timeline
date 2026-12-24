@@ -370544,6 +370544,14 @@ browser.toDataURL = renderCanvas.bind(null, CanvasRenderer.renderToDataURL);
 browser.toString = renderCanvas.bind(null, function(data, _, opts) {
   return SvgRenderer.render(data, opts);
 });
+const plural = (n2, word) => `${n2} ${word}${n2 === 1 ? "" : "s"}`;
+function phoneDoneText(e) {
+  const parts = [`${e.imported} imported`];
+  if (e.duplicates > 0) parts.push(`${e.duplicates} already in your library`);
+  const failed = e.received - e.imported - e.duplicates;
+  if (failed > 0) parts.push(`${failed} failed`);
+  return `Received ${plural(e.received, "item")}: ${parts.join(", ")}.`;
+}
 function ImportFromPhoneModal({ onClose }) {
   const [info, setInfo] = reactExports.useState(null);
   const [error, setError] = reactExports.useState(null);
@@ -370566,7 +370574,7 @@ function ImportFromPhoneModal({ onClose }) {
   }, []);
   reactExports.useEffect(() => {
     const offProgress = window.api.phone.onUploadProgress((e) => setStatus(`Receiving ${e.file}…`));
-    const offDone = window.api.phone.onUploadDone((e) => setStatus(`Received ${e.received} item${e.received === 1 ? "" : "s"} — check the timeline.`));
+    const offDone = window.api.phone.onUploadDone((e) => setStatus(phoneDoneText(e)));
     return () => {
       offProgress();
       offDone();
@@ -371306,7 +371314,8 @@ function App() {
         current: "",
         errors: evt.failures,
         done: true,
-        logPath: evt.logPath
+        logPath: evt.logPath,
+        duplicates: evt.duplicates ?? 0
       });
       refreshExtent();
       bumpRefreshKey();
@@ -371388,7 +371397,7 @@ function IngestProgressBar() {
   const ingestProgress = useStore((s) => s.ingestProgress);
   const setIngestProgress = useStore((s) => s.setIngestProgress);
   if (!ingestProgress) return null;
-  const { total, completed, current, errors, done, logPath } = ingestProgress;
+  const { total, completed, current, errors, done, logPath, duplicates = 0 } = ingestProgress;
   const failed = errors.length;
   const pct = total > 0 ? Math.round(completed / total * 100) : 0;
   const state = !done ? "active" : failed > 0 ? "error" : "success";
@@ -371397,7 +371406,9 @@ function IngestProgressBar() {
     success: { bg: "#f0fdf4", border: "#bbf7d0", track: "#bbf7d0", fill: "#22c55e", text: "#166534" },
     error: { bg: "#fef2f2", border: "#fecaca", track: "#fecaca", fill: "#ef4444", text: "#b91c1c" }
   }[state];
-  const label = !done ? `Importing ${completed}/${total} files` : failed > 0 ? `${total - failed}/${total} files imported — ${failed} failed` : `✓ ${total}/${total} files imported`;
+  const imported = total - failed - duplicates;
+  const dupNote = duplicates > 0 ? ` · ${duplicates} already in library` : "";
+  const label = !done ? `Importing ${completed}/${total} files` : failed > 0 ? `${imported}/${total} files imported — ${failed} failed${dupNote}` : `✓ ${imported}/${total} files imported${dupNote}`;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
     padding: "8px 16px",
     background: palette.bg,

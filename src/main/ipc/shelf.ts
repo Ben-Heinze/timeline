@@ -165,7 +165,7 @@ export function registerShelfHandlers(): void {
     // them without copying, and hash dedupe skips anything already indexed.
     stopWatcher()
     try {
-      const { insertedIds, failures, total } = await ingestFiles(filePaths, 'copy', null, progress => {
+      const { insertedIds, failures, total, duplicates } = await ingestFiles(filePaths, 'copy', null, progress => {
         send('ingest:progress', progress)
       })
       result.indexed = insertedIds.length
@@ -173,7 +173,7 @@ export function registerShelfHandlers(): void {
       result.failures = failures
       if (total > 0) {
         const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null
-        const done: IngestDoneEvent = { total, imported: total - failures.length, failures, logPath }
+        const done: IngestDoneEvent = { total, imported: insertedIds.length, duplicates, failures, logPath }
         send('ingest:done', done)
       }
     } finally {

@@ -1569,10 +1569,11 @@ const CONCURRENCY = 4;
 async function ingestFiles(filePaths, mode, volumeId, onProgress) {
   const files = await expandPaths(filePaths);
   const total = files.length;
-  if (total === 0) return { insertedIds: [], failures: [], total: 0 };
+  if (total === 0) return { insertedIds: [], failures: [], total: 0, duplicates: 0 };
   let nextIndex = 0;
   let completed = 0;
   const insertedIds = [];
+  let duplicates = 0;
   const failures = [];
   onProgress({ total, completed: 0, current: path.basename(files[0].filePath) });
   const worker = async () => {
@@ -1585,6 +1586,7 @@ async function ingestFiles(filePaths, mode, volumeId, onProgress) {
       try {
         const result = await ingestOne(src, relDir, groupPath, mode, volumeId);
         if (result.id != null) insertedIds.push(result.id);
+        else if (result.skipped) duplicates++;
       } catch (e) {
         error = e.message ?? String(e);
         failures.push({ file: src, error });
@@ -1595,7 +1597,7 @@ async function ingestFiles(filePaths, mode, volumeId, onProgress) {
   };
   const workers = Array.from({ length: Math.min(CONCURRENCY, total) }, worker);
   await Promise.all(workers);
-  return { insertedIds, failures, total };
+  return { insertedIds, failures, total, duplicates };
 }
 let isSyncing = false;
 let watcher = null;
@@ -3172,7 +3174,7 @@ function registerIngestHandlers() {
       if (!sender.isDestroyed()) sender.send(channel, data);
     };
     try {
-      const { insertedIds, failures, total } = await ingestFiles(filePaths, "copy", null, (progress) => {
+      const { insertedIds, failures, total, duplicates } = await ingestFiles(filePaths, "copy", null, (progress) => {
         send2("ingest:progress", progress);
       });
       if (tagNames.length > 0 && insertedIds.length > 0) {
@@ -3180,12 +3182,12 @@ function registerIngestHandlers() {
       }
       if (total === 0) return;
       const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null;
-      const done = { total, imported: total - failures.length, failures, logPath };
+      const done = { total, imported: insertedIds.length, duplicates, failures, logPath };
       send2("ingest:done", done);
     } catch (e) {
       const failures = [{ file: filePaths.join(", "), error: e.message ?? String(e) }];
       const logPath = await writeImportErrorLog(failures);
-      const done = { total: filePaths.length, imported: 0, failures, logPath };
+      const done = { total: filePaths.length, imported: 0, duplicates: 0, failures, logPath };
       send2("ingest:done", done);
     }
   });
@@ -3722,7 +3724,7 @@ function registerShelfHandlers() {
     }
     stopWatcher();
     try {
-      const { insertedIds, failures, total } = await ingestFiles(filePaths, "copy", null, (progress) => {
+      const { insertedIds, failures, total, duplicates } = await ingestFiles(filePaths, "copy", null, (progress) => {
         send2("ingest:progress", progress);
       });
       result.indexed = insertedIds.length;
@@ -3730,7 +3732,7 @@ function registerShelfHandlers() {
       result.failures = failures;
       if (total > 0) {
         const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null;
-        const done = { total, imported: total - failures.length, failures, logPath };
+        const done = { total, imported: insertedIds.length, duplicates, failures, logPath };
         send2("ingest:done", done);
       }
     } finally {
@@ -4434,6 +4436,7 @@ function renderUploadPage(token2) {
   var CONCURRENCY = 2;
   var list = document.getElementById('list');
   var doneMsg = document.getElementById('doneMsg');
+  var sentNew = 0, sentDup = 0;
   var picker = document.getElementById('picker');
   var queue = [];
   var active = 0;
@@ -4465,6 +4468,7 @@ function renderUploadPage(token2) {
       upload(queue.shift());
     }
     if (active === 0 && queue.length === 0 && list.children.length && !hasError()) {
+      doneMsg.textContent = 'All uploaded: ' + sentNew + ' new' + (sentDup ? ', ' + sentDup + ' already in your library' : '') + '. Pick more or close this tab.';
       doneMsg.hidden = false;
     }
   }
@@ -4487,8 +4491,11 @@ function renderUploadPage(token2) {
       active--;
       if (xhr.status === 200) {
         item.fill.style.width = '100%';
+        var dup = false;
+        try { dup = JSON.parse(xhr.responseText).duplicates > 0; } catch (e) {}
         item.status.className = 'status ok';
-        item.status.textContent = 'Sent';
+        item.status.textContent = dup ? 'Already in library' : 'Sent';
+        if (dup) { sentDup++; } else { sentNew++; }
       } else {
         fail(item);
       }
@@ -4529,6 +4536,24 @@ let token = "";
 let stagingDir = "";
 let progressSender = null;
 let ingestChain = Promise.resolve();
+const BATCH_QUIET_MS = 1500;
+let activeUploads = 0;
+let pendingFiles = [];
+let pendingDirs = [];
+let flushTimer = null;
+function scheduleFlush() {
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = null;
+  if (activeUploads > 0) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    if (activeUploads > 0) return;
+    const files = pendingFiles, dirs = pendingDirs;
+    pendingFiles = [];
+    pendingDirs = [];
+    enqueueIngest(files, dirs);
+  }, BATCH_QUIET_MS);
+}
 function send(channel, data) {
   if (progressSender && !progressSender.isDestroyed()) progressSender.send(channel, data);
 }
@@ -4598,6 +4623,21 @@ function handleRequest(req, res) {
 async function handleUpload(req, res) {
   const reqDir = path.join(stagingDir, crypto.randomBytes(4).toString("hex"));
   await fs$1.mkdir(reqDir, { recursive: true });
+  activeUploads++;
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  let finished = false;
+  const finish = (files) => {
+    if (finished) return;
+    finished = true;
+    activeUploads = Math.max(0, activeUploads - 1);
+    pendingFiles.push(...files);
+    pendingDirs.push(reqDir);
+    scheduleFlush();
+  };
+  res.on("close", () => finish([]));
   const bb = busboy({ headers: req.headers, limits: { fileSize: MAX_FILE_BYTES, files: MAX_FILES } });
   const used = /* @__PURE__ */ new Set();
   const completed = [];
@@ -4640,41 +4680,51 @@ async function handleUpload(req, res) {
   });
   bb.on("close", async () => {
     await Promise.all(writes);
+    let duplicates = 0;
+    for (const f of completed) {
+      try {
+        if (findEntryByHash(await computeFileHash(f))) duplicates++;
+      } catch {
+      }
+    }
     if (!res.headersSent) {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, received: completed.length }));
+      res.end(JSON.stringify({ ok: true, received: completed.length, duplicates }));
     }
-    enqueueIngest(completed, reqDir);
+    finish(completed);
   });
   bb.on("error", () => {
     if (!res.headersSent) res.writeHead(500).end();
+    finish([]);
   });
   req.pipe(bb);
 }
-function enqueueIngest(files, reqDir) {
-  ingestChain = ingestChain.then(() => runIngest(files, reqDir));
+function enqueueIngest(files, reqDirs) {
+  ingestChain = ingestChain.then(() => runIngest(files, reqDirs));
 }
-async function runIngest(files, reqDir) {
+async function removeDirs(dirs) {
+  await Promise.all(dirs.map((d) => fs$1.rm(d, { recursive: true, force: true }).catch(() => {
+  })));
+}
+async function runIngest(files, reqDirs) {
   if (files.length === 0) {
-    await fs$1.rm(reqDir, { recursive: true, force: true }).catch(() => {
-    });
+    await removeDirs(reqDirs);
     return;
   }
   try {
-    const { failures, total } = await ingestFiles(files, "copy", null, (p) => send("ingest:progress", p));
+    const { insertedIds, failures, total, duplicates } = await ingestFiles(files, "copy", null, (p) => send("ingest:progress", p));
     const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null;
-    const imported = total - failures.length;
-    const done = { total, imported, failures, logPath };
+    const imported = insertedIds.length;
+    const done = { total, imported, duplicates, failures, logPath };
     send("ingest:done", done);
-    send("phone:upload-done", { received: files.length, imported });
+    send("phone:upload-done", { received: files.length, imported, duplicates });
   } catch (e) {
     const failures = [{ file: files.join(", "), error: e.message ?? String(e) }];
     const logPath = await writeImportErrorLog(failures);
-    send("ingest:done", { total: files.length, imported: 0, failures, logPath });
-    send("phone:upload-done", { received: files.length, imported: 0 });
+    send("ingest:done", { total: files.length, imported: 0, duplicates: 0, failures, logPath });
+    send("phone:upload-done", { received: files.length, imported: 0, duplicates: 0 });
   } finally {
-    await fs$1.rm(reqDir, { recursive: true, force: true }).catch(() => {
-    });
+    await removeDirs(reqDirs);
   }
 }
 let lifecycleChain = Promise.resolve();
@@ -4725,6 +4775,17 @@ async function doStart(sender) {
   return { port, token, lanIps: getLanIps() };
 }
 async function doStop() {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (pendingFiles.length || pendingDirs.length) {
+    const files = pendingFiles, dirs = pendingDirs;
+    pendingFiles = [];
+    pendingDirs = [];
+    enqueueIngest(files, dirs);
+  }
+  activeUploads = 0;
   if (server) {
     const srv = server;
     server = null;
@@ -4735,6 +4796,7 @@ async function doStop() {
   }
   port = 0;
   token = "";
+  await ingestChain;
   progressSender = null;
   if (stagingDir) {
     const dir = stagingDir;

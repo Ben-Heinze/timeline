@@ -88,6 +88,7 @@ export default function App() {
         errors: evt.failures,
         done: true,
         logPath: evt.logPath,
+        duplicates: evt.duplicates ?? 0,
       })
       refreshExtent()
       bumpRefreshKey()
@@ -181,7 +182,7 @@ function IngestProgressBar() {
   const ingestProgress = useStore(s => s.ingestProgress)
   const setIngestProgress = useStore(s => s.setIngestProgress)
   if (!ingestProgress) return null
-  const { total, completed, current, errors, done, logPath } = ingestProgress
+  const { total, completed, current, errors, done, logPath, duplicates = 0 } = ingestProgress
   const failed = errors.length
   const pct = total > 0 ? Math.round((completed / total) * 100) : 0
   const state: 'active' | 'success' | 'error' = !done ? 'active' : failed > 0 ? 'error' : 'success'
@@ -192,11 +193,13 @@ function IngestProgressBar() {
     error:   { bg: '#fef2f2', border: '#fecaca', track: '#fecaca', fill: '#ef4444', text: '#b91c1c' },
   }[state]
 
+  const imported = total - failed - duplicates
+  const dupNote = duplicates > 0 ? ` · ${duplicates} already in library` : ''
   const label = !done
     ? `Importing ${completed}/${total} files`
     : failed > 0
-      ? `${total - failed}/${total} files imported — ${failed} failed`
-      : `✓ ${total}/${total} files imported`
+      ? `${imported}/${total} files imported — ${failed} failed${dupNote}`
+      : `✓ ${imported}/${total} files imported${dupNote}`
 
   return (
     <div style={{

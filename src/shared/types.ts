@@ -341,6 +341,8 @@ export interface IngestProgress {
   errors: IngestFailure[]
   done: boolean
   logPath: string | null
+  // Files skipped because the library already has identical bytes (known when done).
+  duplicates?: number
 }
 
 export interface IngestProgressEvent {
@@ -353,6 +355,8 @@ export interface IngestProgressEvent {
 export interface IngestDoneEvent {
   total: number
   imported: number
+  // Skipped as already in the library (same content hash).
+  duplicates: number
   failures: IngestFailure[]
   logPath: string | null
 }
@@ -376,6 +380,7 @@ export interface PhoneUploadProgressEvent {
 export interface PhoneUploadDoneEvent {
   received: number
   imported: number
+  duplicates: number
 }
 
 export interface SyncProgressEvent {

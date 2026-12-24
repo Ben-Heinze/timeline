@@ -547,6 +547,7 @@ export interface IngestResult {
   insertedIds: number[]
   failures: IngestFailure[]
   total: number
+  duplicates: number
 }
 
 export async function ingestFiles(
@@ -557,11 +558,12 @@ export async function ingestFiles(
 ): Promise<IngestResult> {
   const files = await expandPaths(filePaths)
   const total = files.length
-  if (total === 0) return { insertedIds: [], failures: [], total: 0 }
+  if (total === 0) return { insertedIds: [], failures: [], total: 0, duplicates: 0 }
 
   let nextIndex = 0
   let completed = 0
   const insertedIds: number[] = []
+  let duplicates = 0
   const failures: IngestFailure[] = []
 
   onProgress({ total, completed: 0, current: path.basename(files[0].filePath) })
@@ -576,6 +578,7 @@ export async function ingestFiles(
       try {
         const result = await ingestOne(src, relDir, groupPath, mode, volumeId)
         if (result.id != null) insertedIds.push(result.id)
+        else if (result.skipped) duplicates++
       } catch (e) {
         error = (e as Error).message ?? String(e)
         failures.push({ file: src, error })
@@ -587,5 +590,5 @@ export async function ingestFiles(
 
   const workers = Array.from({ length: Math.min(CONCURRENCY, total) }, worker)
   await Promise.all(workers)
-  return { insertedIds, failures, total }
+  return { insertedIds, failures, total, duplicates }
 }
