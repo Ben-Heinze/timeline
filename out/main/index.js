@@ -147,6 +147,37 @@ function ensureLibraryDirs() {
     fs.mkdirSync(dir, { recursive: true });
   }
 }
+const LINE_BREAK_TYPES = /* @__PURE__ */ new Set(["paragraph", "heading", "blockquote", "codeBlock"]);
+function extractPlainText(doc) {
+  const blocks = [];
+  let current = "";
+  const walk = (node) => {
+    if (node.type === "text") {
+      current += node.text ?? "";
+      return;
+    }
+    if (node.type === "hardBreak") {
+      current += "\n";
+      return;
+    }
+    for (const child of node.content ?? []) walk(child);
+    if (LINE_BREAK_TYPES.has(node.type)) {
+      blocks.push(current);
+      current = "";
+    }
+  };
+  walk(doc);
+  if (current) blocks.push(current);
+  return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function plainTextFromJson(json) {
+  if (!json) return null;
+  try {
+    return extractPlainText(JSON.parse(json));
+  } catch {
+    return null;
+  }
+}
 function initSchema(db2) {
   db2.exec(`
     CREATE TABLE IF NOT EXISTS groups (
@@ -342,6 +373,14 @@ function applyMigrations(db2) {
   if (!entryCols.has("longitude")) db2.exec(`ALTER TABLE entries ADD COLUMN longitude REAL`);
   if (!entryCols.has("gps_scanned")) db2.exec(`ALTER TABLE entries ADD COLUMN gps_scanned INTEGER NOT NULL DEFAULT 0`);
   if (!entryCols.has("volume_id")) db2.exec(`ALTER TABLE entries ADD COLUMN volume_id INTEGER REFERENCES volumes(id) ON DELETE SET NULL`);
+  if (!entryCols.has("plain_text")) {
+    db2.exec(`ALTER TABLE entries ADD COLUMN plain_text TEXT`);
+    const rows = db2.prepare(`SELECT id, rich_text_json FROM entries WHERE rich_text_json IS NOT NULL`).all();
+    const set = db2.prepare(`UPDATE entries SET plain_text = ? WHERE id = ?`);
+    db2.transaction(() => {
+      for (const r of rows) set.run(plainTextFromJson(r.rich_text_json), r.id);
+    })();
+  }
   db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)`);
   db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_volume_id ON entries(volume_id)`);
   const groupCols = new Set(
@@ -589,8 +628,10 @@ function getEntry(id) {
   return getDb().prepare("SELECT * FROM entries WHERE id = ?").get(id);
 }
 function updateEntry(id, patch) {
-  const fields = Object.keys(patch).map((k) => `${k} = @${k}`).join(", ");
-  getDb().prepare(`UPDATE entries SET ${fields} WHERE id = @id`).run({ ...patch, id });
+  const row = { ...patch };
+  if (patch.rich_text_json !== void 0) row.plain_text = plainTextFromJson(patch.rich_text_json);
+  const fields = Object.keys(row).map((k) => `${k} = @${k}`).join(", ");
+  getDb().prepare(`UPDATE entries SET ${fields} WHERE id = @id`).run({ ...row, id });
 }
 function deleteEntries(ids) {
   if (ids.length === 0) return;
@@ -708,16 +749,22 @@ function getEntryReferencedBy(entryId) {
     ORDER BY e.timestamp DESC
   `).all(entryId);
 }
+function likeContains(text) {
+  return `%${text.replace(/[\\%_]/g, "\\$&")}%`;
+}
+const SEARCHABLE_PATH_SQL = `(CASE WHEN e.file_path LIKE 'files/%' THEN substr(e.file_path, 7) ELSE e.file_path END)`;
 function buildSearchFilterSql(filters) {
   const where = [];
   const params = {};
   if (filters.text && filters.text.trim()) {
-    where.push("(e.title LIKE @text OR e.file_path LIKE @text OR e.rich_text_json LIKE @text OR g.name LIKE @text)");
-    params.text = `%${filters.text.trim()}%`;
+    where.push(`(e.title LIKE @text ESCAPE '\\' OR e.plain_text LIKE @text ESCAPE '\\'
+      OR (e.type != 'journal' AND ${SEARCHABLE_PATH_SQL} LIKE @text ESCAPE '\\')
+      OR g.name LIKE @text ESCAPE '\\')`);
+    params.text = likeContains(filters.text.trim());
   }
   if (filters.fileName && filters.fileName.trim()) {
-    where.push("e.file_path LIKE @fileName");
-    params.fileName = `%${filters.fileName.trim()}%`;
+    where.push(`${SEARCHABLE_PATH_SQL} LIKE @fileName ESCAPE '\\'`);
+    params.fileName = likeContains(filters.fileName.trim());
   }
   if (filters.types && filters.types.length > 0) {
     const keys = filters.types.map((_, i) => `@type${i}`);
@@ -777,13 +824,13 @@ function insertEntry(entry) {
   const result = getDb().prepare(`
     INSERT INTO entries
       (type, timestamp, title, file_path, thumbnail_small, thumbnail_medium,
-       thumbnail_large, duration_seconds, rich_text_json, group_id, needs_date_review,
+       thumbnail_large, duration_seconds, rich_text_json, plain_text, group_id, needs_date_review,
        is_missing, content_hash, original_file_name, import_mode, volume_id, latitude, longitude, gps_scanned, created_at)
     VALUES
       (@type, @timestamp, @title, @file_path, @thumbnail_small, @thumbnail_medium,
-       @thumbnail_large, @duration_seconds, @rich_text_json, @group_id, @needs_date_review,
+       @thumbnail_large, @duration_seconds, @rich_text_json, @plain_text, @group_id, @needs_date_review,
        @is_missing, @content_hash, @original_file_name, @import_mode, @volume_id, @latitude, @longitude, @gps_scanned, @created_at)
-  `).run(entry);
+  `).run({ ...entry, plain_text: plainTextFromJson(entry.rich_text_json) });
   return result.lastInsertRowid;
 }
 function getEntriesWithLocation() {
@@ -2193,29 +2240,6 @@ function getArtistMonthlyForYear(year, artistName) {
   return monthly;
 }
 const JOURNAL_DIR_NAME = "Journal Entries";
-const LINE_BREAK_TYPES = /* @__PURE__ */ new Set(["paragraph", "heading", "blockquote", "codeBlock"]);
-function extractPlainText(doc) {
-  const blocks = [];
-  let current = "";
-  const walk = (node) => {
-    if (node.type === "text") {
-      current += node.text ?? "";
-      return;
-    }
-    if (node.type === "hardBreak") {
-      current += "\n";
-      return;
-    }
-    for (const child of node.content ?? []) walk(child);
-    if (LINE_BREAK_TYPES.has(node.type)) {
-      blocks.push(current);
-      current = "";
-    }
-  };
-  walk(doc);
-  if (current) blocks.push(current);
-  return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-}
 function sanitizeFileName$1(name) {
   return name.replace(/[\/\\:*?"<>|]/g, "").replace(/\s+/g, " ").replace(/^\.+/, "").trim().slice(0, 200).trim();
 }

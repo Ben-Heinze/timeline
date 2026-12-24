@@ -147,6 +147,29 @@ test('data and settings survive a restart', async () => {
   expect((await api<{ histogramHeight: number }>('settings.get')).histogramHeight).toBe(333)
 })
 
+test('upgrading a library backfills searchable journal text', async () => {
+  await seed(h.win, [], [
+    { type: 'journal', timestamp: Date.UTC(2020, 1, 2), title: 'old diary', body: 'zephyrine morning' },
+    { type: 'photo', timestamp: Date.UTC(2020, 1, 3), title: 'a photo' },
+  ])
+  // Make the library look like one from before the plain_text column existed.
+  const dbPath = findFile(h.dataDir, 'timeline.db')!
+  await h.app.evaluate(({}, [dbPath, appDir]) => {
+    const req = (process as any).mainModule.require('module').createRequire(appDir + '/package.json')
+    const db = new (req('better-sqlite3'))(dbPath)
+    db.exec('ALTER TABLE entries DROP COLUMN plain_text')
+    db.close()
+  }, [dbPath, APP_DIR] as const)
+  const dataDir = h.dataDir
+  await h.close({ keepData: true })
+  h = await launchApp({ dataDir })
+  h.win.on('pageerror', e => errors.push(`pageerror: ${e.message}`))
+  const count = (text: string) => api<number>('entries.listAllCount', { filters: { text } })
+  expect(await count('zephyrine'), 'journal body found after upgrade').toBe(1)
+  expect(await count('paragraph'), 'JSON structure not searchable').toBe(0)
+  expect(await count('a photo')).toBe(1)
+})
+
 // ── UI races ────────────────────────────────────────────────────────────────
 
 test('rapidly changing the search filter on Files settles on the last query', async () => {

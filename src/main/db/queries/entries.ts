@@ -1,6 +1,7 @@
 import { getDb } from '../index'
 import { getGroupSubtreeIds } from './groups'
 import { bucketExprSql } from './bucketing'
+import { plainTextFromJson } from '../../richText'
 import type { Entry, Bucket, SearchFilters, DuplicateGroup, PageParams, MonthBucket } from '../../../shared/types'
 
 // Selecting a group includes its whole subtree. Ids come from our own table,
@@ -57,8 +58,11 @@ export function getEntry(id: number): Entry | null {
 }
 
 export function updateEntry(id: number, patch: Partial<Omit<Entry, 'id'>>): void {
-  const fields = Object.keys(patch).map(k => `${k} = @${k}`).join(', ')
-  getDb().prepare(`UPDATE entries SET ${fields} WHERE id = @id`).run({ ...patch, id })
+  // Keep the searchable plain_text in step with the journal body.
+  const row: Record<string, unknown> = { ...patch }
+  if (patch.rich_text_json !== undefined) row.plain_text = plainTextFromJson(patch.rich_text_json)
+  const fields = Object.keys(row).map(k => `${k} = @${k}`).join(', ')
+  getDb().prepare(`UPDATE entries SET ${fields} WHERE id = @id`).run({ ...row, id })
 }
 
 export function deleteEntries(ids: number[]): void {
@@ -213,17 +217,32 @@ export function getEntryReferencedBy(entryId: number): Entry[] {
   `).all(entryId) as Entry[]
 }
 
+// A LIKE pattern matching `text` anywhere, with % and _ taken literally.
+// Pair with ESCAPE '\'.
+function likeContains(text: string): string {
+  return `%${text.replace(/[\\%_]/g, '\\$&')}%`
+}
+
+// Copied files are stored as "files/<folders>/<name>"; search what the user
+// imported, not the library's own top folder.
+const SEARCHABLE_PATH_SQL = `(CASE WHEN e.file_path LIKE 'files/%' THEN substr(e.file_path, 7) ELSE e.file_path END)`
+
 function buildSearchFilterSql(filters: SearchFilters): { whereSql: string; tagJoin: string; params: Record<string, unknown> } {
   const where: string[] = []
   const params: Record<string, unknown> = {}
 
   if (filters.text && filters.text.trim()) {
-    where.push('(e.title LIKE @text OR e.file_path LIKE @text OR e.rich_text_json LIKE @text OR g.name LIKE @text)')
-    params.text = `%${filters.text.trim()}%`
+    // Journals are matched on their plain text, never their stored JSON or the
+    // .txt mirror's path; other entries on their path minus the library's own
+    // "files/" prefix, which every copied file shares.
+    where.push(`(e.title LIKE @text ESCAPE '\\' OR e.plain_text LIKE @text ESCAPE '\\'
+      OR (e.type != 'journal' AND ${SEARCHABLE_PATH_SQL} LIKE @text ESCAPE '\\')
+      OR g.name LIKE @text ESCAPE '\\')`)
+    params.text = likeContains(filters.text.trim())
   }
   if (filters.fileName && filters.fileName.trim()) {
-    where.push('e.file_path LIKE @fileName')
-    params.fileName = `%${filters.fileName.trim()}%`
+    where.push(`${SEARCHABLE_PATH_SQL} LIKE @fileName ESCAPE '\\'`)
+    params.fileName = likeContains(filters.fileName.trim())
   }
   if (filters.types && filters.types.length > 0) {
     const keys = filters.types.map((_, i) => `@type${i}`)
@@ -285,13 +304,13 @@ export function insertEntry(entry: Omit<Entry, 'id'>): number {
   const result = getDb().prepare(`
     INSERT INTO entries
       (type, timestamp, title, file_path, thumbnail_small, thumbnail_medium,
-       thumbnail_large, duration_seconds, rich_text_json, group_id, needs_date_review,
+       thumbnail_large, duration_seconds, rich_text_json, plain_text, group_id, needs_date_review,
        is_missing, content_hash, original_file_name, import_mode, volume_id, latitude, longitude, gps_scanned, created_at)
     VALUES
       (@type, @timestamp, @title, @file_path, @thumbnail_small, @thumbnail_medium,
-       @thumbnail_large, @duration_seconds, @rich_text_json, @group_id, @needs_date_review,
+       @thumbnail_large, @duration_seconds, @rich_text_json, @plain_text, @group_id, @needs_date_review,
        @is_missing, @content_hash, @original_file_name, @import_mode, @volume_id, @latitude, @longitude, @gps_scanned, @created_at)
-  `).run(entry)
+  `).run({ ...entry, plain_text: plainTextFromJson(entry.rich_text_json) })
   return result.lastInsertRowid as number
 }
 

@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import { plainTextFromJson } from '../richText'
 
 export function initSchema(db: Database.Database): void {
   db.exec(`
@@ -197,6 +198,14 @@ function applyMigrations(db: Database.Database): void {
   if (!entryCols.has('longitude'))    db.exec(`ALTER TABLE entries ADD COLUMN longitude REAL`)
   if (!entryCols.has('gps_scanned'))  db.exec(`ALTER TABLE entries ADD COLUMN gps_scanned INTEGER NOT NULL DEFAULT 0`)
   if (!entryCols.has('volume_id'))    db.exec(`ALTER TABLE entries ADD COLUMN volume_id INTEGER REFERENCES volumes(id) ON DELETE SET NULL`)
+  // Searchable text of a journal's rich_text_json. Search used to LIKE the raw
+  // JSON, so words like "paragraph" or "content" matched every journal.
+  if (!entryCols.has('plain_text')) {
+    db.exec(`ALTER TABLE entries ADD COLUMN plain_text TEXT`)
+    const rows = db.prepare(`SELECT id, rich_text_json FROM entries WHERE rich_text_json IS NOT NULL`).all() as { id: number; rich_text_json: string }[]
+    const set = db.prepare(`UPDATE entries SET plain_text = ? WHERE id = ?`)
+    db.transaction(() => { for (const r of rows) set.run(plainTextFromJson(r.rich_text_json), r.id) })()
+  }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)`)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_volume_id ON entries(volume_id)`)
 
