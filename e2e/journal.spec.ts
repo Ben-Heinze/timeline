@@ -47,7 +47,7 @@ test.describe('Journal entry creation and editing', () => {
 
   test('files view shows the journal entry', async ({ appPage: page }) => {
     await page.getByRole('button', { name: 'Files', exact: true }).click()
-    await expect(page.getByText('My First Journal Entry')).toBeVisible()
+    await expect(page.getByText('My First Journal Entry').first()).toBeVisible()
   })
 
   test('saves a second journal entry', async ({ appPage: page }) => {
@@ -63,7 +63,8 @@ test.describe('Journal entry creation and editing', () => {
 
   test('editing a journal entry updates its title', async ({ appPage: page }) => {
     await page.getByRole('button', { name: 'Files', exact: true }).click()
-    await page.getByText('My First Journal Entry').dblclick()
+    // The title shows in the Recently Added strip and in the main list; open it from the list.
+    await page.getByText('My First Journal Entry').last().dblclick()
     // Double-click opens EntryModal (not JournalModal) — click its Edit button to enter edit mode
     await page.getByRole('button', { name: 'Edit', exact: true }).click()
     await expect(page.getByText('Edit Entry')).toBeVisible()
@@ -73,7 +74,7 @@ test.describe('Journal entry creation and editing', () => {
     // Edit mode uses "Save" button
     await page.getByRole('button', { name: 'Save' }).click()
     await expect(page.getByPlaceholder('Title (optional)')).not.toBeVisible()
-    await expect(page.getByText('My Updated Journal Entry')).toBeVisible()
+    await expect(page.getByText('My Updated Journal Entry').first()).toBeVisible()
   })
 
   test('Cancel button closes the modal without saving', async ({ appPage: page }) => {
@@ -81,7 +82,15 @@ test.describe('Journal entry creation and editing', () => {
     await page.getByRole('button', { name: '+ Journal' }).click()
     await page.getByPlaceholder('Title (optional)').fill('Should Not Be Saved')
     await page.getByRole('button', { name: 'Cancel' }).click()
+    // A dirty modal asks before discarding.
+    await expect(page.getByText('Unsaved changes')).toBeVisible()
+    await page.getByRole('button', { name: 'Discard' }).click()
     await expect(page.getByPlaceholder('Title (optional)')).not.toBeVisible()
+    // ...and nothing was saved.
+    await page.getByRole('button', { name: 'Files', exact: true }).click()
+    await expect(page.getByText('My Updated Journal Entry').first()).toBeVisible()
+    await expect(page.getByText('Should Not Be Saved')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Timeline', exact: true }).click()
   })
 
   test('clicking backdrop closes the journal modal', async ({ appPage: page }) => {

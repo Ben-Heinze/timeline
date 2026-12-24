@@ -74,7 +74,9 @@ test.describe('Timeline histogram performance', () => {
   })
 })
 
-/** Seed `count` journal entries spread across `years` years via the renderer API. */
+/** Seed `count` entries spread across `years` years via the renderer API. Photos without
+ * files, not journals: each journal also writes a .txt mirror, which made seeding 8,000 of
+ * them sit at the 60s hook limit. The histogram only counts rows, so the type doesn't matter. */
 async function seedManyEntries(page: Page, count: number, years: number): Promise<void> {
   await page.evaluate(async ({ count, years }: { count: number; years: number }) => {
     const api = (window as unknown as {
@@ -82,18 +84,17 @@ async function seedManyEntries(page: Page, count: number, years: number): Promis
     }).api
     const base = Date.now()
     const spanMs = years * 365 * 86_400_000
-    for (let i = 0; i < count; i++) {
-      const ts = base - Math.floor((i / count) * spanMs)
-      await api.entries.create({
-        type: 'journal',
-        timestamp: ts,
-        title: `Perf Entry ${i + 1}`,
-        rich_text_json: JSON.stringify({
-          type: 'doc',
-          content: [{ type: 'paragraph', content: [{ type: 'text', text: `body ${i}` }] }],
-        }),
-        group_id: null,
-      })
+    for (let start = 0; start < count; start += 200) {
+      const batch = []
+      for (let i = start; i < Math.min(count, start + 200); i++) {
+        batch.push(api.entries.create({
+          type: 'photo',
+          timestamp: base - Math.floor((i / count) * spanMs),
+          title: `Perf Entry ${i + 1}`,
+          group_id: null,
+        }))
+      }
+      await Promise.all(batch)
     }
   }, { count, years })
 }

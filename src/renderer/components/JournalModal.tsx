@@ -58,6 +58,17 @@ export default function JournalModal() {
     content: '',
   })
 
+  // Clear the form on close, so reopening never shows (or dirty-checks
+  // against) the last session's discarded draft before the init below runs.
+  useEffect(() => {
+    if (journalModalOpen) return
+    initialSnapshotRef.current = null
+    setTitle('')
+    setGroupId(null)
+    setReferencedEntries([])
+    setConfirmDiscardOpen(false)
+  }, [journalModalOpen])
+
   useEffect(() => {
     if (!journalModalOpen || !editor) return
     const e = journalEditEntry

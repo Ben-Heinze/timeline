@@ -365824,6 +365824,14 @@ function JournalModal() {
     content: ""
   });
   reactExports.useEffect(() => {
+    if (journalModalOpen) return;
+    initialSnapshotRef.current = null;
+    setTitle("");
+    setGroupId(null);
+    setReferencedEntries([]);
+    setConfirmDiscardOpen(false);
+  }, [journalModalOpen]);
+  reactExports.useEffect(() => {
     if (!journalModalOpen || !editor) return;
     const e = journalEditEntry;
     const nextTitle = e?.title ?? "";
