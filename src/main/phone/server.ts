@@ -149,6 +149,7 @@ async function handleUpload(req: http.IncomingMessage, res: http.ServerResponse)
     if (finished) return
     finished = true
     activeUploads = Math.max(0, activeUploads - 1)
+    if (files.length) console.log(`[phone] upload finished: ${files.length} file(s), ${activeUploads} still uploading`)
     pendingFiles.push(...files)
     pendingDirs.push(reqDir)
     scheduleFlush()
@@ -225,17 +226,20 @@ async function runIngest(files: string[], reqDirs: string[]): Promise<void> {
     await removeDirs(reqDirs)
     return
   }
+  console.log(`[phone] importing a batch of ${files.length} file(s)`)
   try {
     // Reuse the full desktop ingest pipeline: hashing, dedup, thumbnails, EXIF/GPS, DB insert.
     // Forward to the same channels the desktop importer uses so App.tsx's banner just works.
     const { insertedIds, failures, total, duplicates } = await ingestFiles(files, 'copy', null, (p) => send('ingest:progress', p))
     const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null
     const imported = insertedIds.length
+    console.log(`[phone] batch done: ${imported} imported, ${duplicates} already in library, ${failures.length} failed`)
     const done: IngestDoneEvent = { total, imported, duplicates, failures, logPath }
     send('ingest:done', done)
     send('phone:upload-done', { received: files.length, imported, duplicates })
   } catch (e) {
     const failures: IngestFailure[] = [{ file: files.join(', '), error: (e as Error).message ?? String(e) }]
+    console.warn(`[phone] batch failed: ${failures[0].error}`)
     const logPath = await writeImportErrorLog(failures)
     send('ingest:done', { total: files.length, imported: 0, duplicates: 0, failures, logPath } satisfies IngestDoneEvent)
     send('phone:upload-done', { received: files.length, imported: 0, duplicates: 0 })

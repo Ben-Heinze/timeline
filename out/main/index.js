@@ -4787,6 +4787,7 @@ async function handleUpload(req, res) {
     if (finished) return;
     finished = true;
     activeUploads = Math.max(0, activeUploads - 1);
+    if (files.length) console.log(`[phone] upload finished: ${files.length} file(s), ${activeUploads} still uploading`);
     pendingFiles.push(...files);
     pendingDirs.push(reqDir);
     scheduleFlush();
@@ -4865,15 +4866,18 @@ async function runIngest(files, reqDirs) {
     await removeDirs(reqDirs);
     return;
   }
+  console.log(`[phone] importing a batch of ${files.length} file(s)`);
   try {
     const { insertedIds, failures, total, duplicates } = await ingestFiles(files, "copy", null, (p) => send("ingest:progress", p));
     const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null;
     const imported = insertedIds.length;
+    console.log(`[phone] batch done: ${imported} imported, ${duplicates} already in library, ${failures.length} failed`);
     const done = { total, imported, duplicates, failures, logPath };
     send("ingest:done", done);
     send("phone:upload-done", { received: files.length, imported, duplicates });
   } catch (e) {
     const failures = [{ file: files.join(", "), error: e.message ?? String(e) }];
+    console.warn(`[phone] batch failed: ${failures[0].error}`);
     const logPath = await writeImportErrorLog(failures);
     send("ingest:done", { total: files.length, imported: 0, duplicates: 0, failures, logPath });
     send("phone:upload-done", { received: files.length, imported: 0, duplicates: 0 });

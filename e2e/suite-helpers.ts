@@ -30,6 +30,10 @@ export async function launchApp(opts: { dataDir?: string; tz?: string } = {}): P
     env: { ...process.env, DISPLAY: process.env.DISPLAY || ':99', ...(opts.tz ? { TZ: opts.tz } : {}) },
     timeout: 30_000,
   })
+  if (process.env.E2E_APP_LOG) {   // see fixture.ts
+    app.process().stdout?.on('data', d => process.stdout.write(`[app] ${d}`))
+    app.process().stderr?.on('data', d => process.stdout.write(`[app:err] ${d}`))
+  }
   const win = app.windows().find(w => !w.url().startsWith('devtools://')) ?? await app.firstWindow()
   await win.waitForSelector('button:has-text("+ Journal")', { timeout: 30_000 })
   const launchMs = performance.now() - t0

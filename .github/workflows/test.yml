@@ -40,6 +40,8 @@ jobs:
           npx tsc --noEmit -p tsconfig.web.json | grep -v "d3-time" | tee /tmp/tsc-web.txt
           ! grep -q "error TS" /tmp/tsc-web.txt
       - name: Functional specs
+        env:
+          E2E_APP_LOG: 1
         run: |
           specs=$(ls e2e/*.spec.ts | grep -v -x -F -f <(printf '%s\n' $PERF_SPECS))
           xvfb-run -a --server-args="-screen 0 1600x1000x24" npx playwright test $specs
