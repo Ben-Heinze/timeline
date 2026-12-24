@@ -237,9 +237,8 @@ export default function FilesView() {
 
   // Every entry in the current scope (group + filters), not just loaded pages
   const selectAllIds = useCallback(async () => {
-    const all = await window.api.entries.listAll({ groupId: selectedGroupId ?? undefined, filters, sortBy, sortDir })
-    return all.map(e => e.id)
-  }, [selectedGroupId, filters, sortBy, sortDir])
+    return window.api.entries.listAllIds({ groupId: selectedGroupId ?? undefined, filters })
+  }, [selectedGroupId, filters])
 
   const handleAssign = useCallback(async (groupId: number | null) => {
     const ids = [...selectedIds]

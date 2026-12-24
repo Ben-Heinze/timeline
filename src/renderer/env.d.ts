@@ -40,6 +40,7 @@ interface Api {
     searchCount: (filters: SearchFilters) => Promise<number>
     listAll: (opts: { groupId?: number; filters?: SearchFilters | null; sortBy: 'date' | 'title' | 'type' | 'tag'; sortDir: 'asc' | 'desc' } & Partial<PageParams>) => Promise<Entry[]>
     listAllCount: (opts: { groupId?: number; filters?: SearchFilters | null }) => Promise<number>
+    listAllIds: (opts: { groupId?: number; filters?: SearchFilters | null }) => Promise<number[]>
     monthBuckets: (opts: { groupId?: number; filters?: SearchFilters | null; sortDir: 'asc' | 'desc' }) => Promise<MonthBucket[]>
     recentlyAdded: (opts: { groupId?: number; limit: number }) => Promise<Entry[]>
     recentlyAddedCount: (opts: { groupId?: number }) => Promise<number>

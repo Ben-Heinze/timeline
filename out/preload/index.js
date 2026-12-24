@@ -42,6 +42,8 @@ electron.contextBridge.exposeInMainWorld("api", {
     searchCount: (filters) => electron.ipcRenderer.invoke("entries:searchCount", filters),
     listAll: (opts) => electron.ipcRenderer.invoke("entries:listAll", opts),
     listAllCount: (opts) => electron.ipcRenderer.invoke("entries:listAllCount", opts),
+    // Ids of every entry in scope (Select → All), without fetching the rows.
+    listAllIds: (opts) => electron.ipcRenderer.invoke("entries:listAllIds", opts),
     monthBuckets: (opts) => electron.ipcRenderer.invoke("entries:monthBuckets", opts),
     recentlyAdded: (opts) => electron.ipcRenderer.invoke("entries:recentlyAdded", opts),
     recentlyAddedCount: (opts) => electron.ipcRenderer.invoke("entries:recentlyAddedCount", opts),

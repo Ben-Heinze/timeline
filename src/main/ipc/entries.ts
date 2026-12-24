@@ -46,6 +46,8 @@ export function registerEntryHandlers(): void {
     q.listAllEntries(opts))
   ipcMain.handle('entries:listAllCount', (_, opts) =>
     q.countAllEntries(opts ?? {}))
+  ipcMain.handle('entries:listAllIds', (_, opts) =>
+    q.listAllEntryIds(opts ?? {}))
   ipcMain.handle('entries:monthBuckets', (_, opts) =>
     q.getMonthBuckets(opts))
   ipcMain.handle('entries:recentlyAdded', (_, opts) =>

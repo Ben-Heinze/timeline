@@ -154,15 +154,25 @@ export function listAllEntries(opts: ListScope & {
   }
 
   const col = opts.sortBy === 'date' ? 'e.timestamp' : opts.sortBy === 'title' ? 'e.title' : 'e.type'
-  const tie = opts.sortBy === 'date' ? '' : ', e.timestamp DESC'
+  // Ties: same title/type newest first; descending is exactly ascending reversed.
+  // Each order matches an index (schema.ts), so deep pages cost what the first does.
   // The id tie-breaker keeps page boundaries stable between offset queries.
+  const order = opts.sortBy === 'date'
+    ? `e.timestamp ${dir}, e.id ${dir}`
+    : dir === 'ASC' ? `${col} ASC, e.timestamp DESC, e.id ASC` : `${col} DESC, e.timestamp ASC, e.id DESC`
   return getDb().prepare(`
     SELECT e.* FROM ${fromSql}
     ${whereSql}
     ${groupSql}
-    ORDER BY ${col} ${dir}${tie}, e.id ${dir}
+    ORDER BY ${order}
     ${pageSql}
   `).all(params) as Entry[]
+}
+
+// Every id in scope, for Select → All: ids only, in no particular order.
+export function listAllEntryIds(opts: ListScope): number[] {
+  const { fromSql, whereSql, params } = buildListScopeSql(opts)
+  return getDb().prepare(`SELECT DISTINCT e.id FROM ${fromSql} ${whereSql}`).pluck().all(params) as number[]
 }
 
 export function countAllEntries(opts: ListScope): number {

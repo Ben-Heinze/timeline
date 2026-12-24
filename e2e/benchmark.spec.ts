@@ -97,6 +97,9 @@ test('query latency (IPC round trip, 20 samples each)', async () => {
     ['page at offset 25k, date sort', 'entries.listAll', [page({ offset: 25_000 })], 100],
     ['last page, date sort', 'entries.listAll', [page({ offset: N - 300 })], 120],
     ['page 1, title sort', 'entries.listAll', [page({ sortBy: 'title' })], 150],
+    ['last page, title sort', 'entries.listAll', [page({ sortBy: 'title', offset: N - 300 })], 120],
+    ['last page, type sort, ascending', 'entries.listAll', [page({ sortBy: 'type', sortDir: 'asc', offset: N - 300 })], 120],
+    ['all ids in scope (Select → All)', 'entries.listAllIds', [{}], 150],
     ['page 1, tag sort', 'entries.listAll', [page({ sortBy: 'tag' })], 400],
     ['count, text filter', 'entries.listAllCount', [{ filters: textF }], 200],
     ['page 1, text filter', 'entries.listAll', [page({ filters: textF })], 200],
@@ -144,7 +147,8 @@ test('concurrent load: 100 mixed queries in flight at once', async () => {
 test('Files tab: open, scroll, filter, sort with the large library', async () => {
   const w = h.win
   let t0 = performance.now()
-  await gotoTab(w, 'Files')
+  // Click directly: gotoTab adds a fixed 400ms settle wait that isn't the app's time.
+  await w.getByRole('button', { name: 'Files', exact: true }).first().click()
   await w.waitForSelector('[data-entry-id]')
   budget('Files tab → first items rendered', performance.now() - t0, 1500)
   await w.waitForFunction(() => document.querySelectorAll('[data-entry-id] img, [data-entry-id] div').length > 0)

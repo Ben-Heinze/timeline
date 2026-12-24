@@ -387,7 +387,9 @@ function applyMigrations(db2) {
       for (const r of rows) set.run(plainTextFromJson(r.rich_text_json), r.id);
     })();
   }
-  db2.exec(`DROP INDEX IF EXISTS idx_entries_timestamp`);
+  db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_timestamp ON entries(timestamp)`);
+  db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_title_ts ON entries(title, timestamp DESC)`);
+  db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_type_ts ON entries(type, timestamp DESC)`);
   db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)`);
   db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_volume_id ON entries(volume_id)`);
   const groupCols = new Set(
@@ -753,14 +755,18 @@ function listAllEntries(opts) {
     `).all(params);
   }
   const col = opts.sortBy === "date" ? "e.timestamp" : opts.sortBy === "title" ? "e.title" : "e.type";
-  const tie = opts.sortBy === "date" ? "" : ", e.timestamp DESC";
+  const order = opts.sortBy === "date" ? `e.timestamp ${dir}, e.id ${dir}` : dir === "ASC" ? `${col} ASC, e.timestamp DESC, e.id ASC` : `${col} DESC, e.timestamp ASC, e.id DESC`;
   return getDb().prepare(`
     SELECT e.* FROM ${fromSql}
     ${whereSql}
     ${groupSql}
-    ORDER BY ${col} ${dir}${tie}, e.id ${dir}
+    ORDER BY ${order}
     ${pageSql}
   `).all(params);
+}
+function listAllEntryIds(opts) {
+  const { fromSql, whereSql, params } = buildListScopeSql(opts);
+  return getDb().prepare(`SELECT DISTINCT e.id FROM ${fromSql} ${whereSql}`).pluck().all(params);
 }
 function countAllEntries(opts) {
   const { fromSql, whereSql, params } = buildListScopeSql(opts);
@@ -2990,6 +2996,7 @@ function registerEntryHandlers() {
   electron.ipcMain.handle("entries:searchCount", (_, filters) => countSearchResults(filters ?? {}));
   electron.ipcMain.handle("entries:listAll", (_, opts) => listAllEntries(opts));
   electron.ipcMain.handle("entries:listAllCount", (_, opts) => countAllEntries(opts ?? {}));
+  electron.ipcMain.handle("entries:listAllIds", (_, opts) => listAllEntryIds(opts ?? {}));
   electron.ipcMain.handle("entries:monthBuckets", (_, opts) => getMonthBuckets(opts));
   electron.ipcMain.handle("entries:recentlyAdded", (_, opts) => getRecentlyAdded(opts));
   electron.ipcMain.handle("entries:recentlyAddedCount", (_, opts) => countRecentlyAdded(opts ?? {}));

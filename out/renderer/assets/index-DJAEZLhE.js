@@ -343166,9 +343166,8 @@ function FilesView() {
   }, [setSelection]);
   const onActivate = reactExports.useCallback((entry) => setActiveEntryId(entry.id), [setActiveEntryId]);
   const selectAllIds = reactExports.useCallback(async () => {
-    const all = await window.api.entries.listAll({ groupId: selectedGroupId ?? void 0, filters, sortBy, sortDir });
-    return all.map((e) => e.id);
-  }, [selectedGroupId, filters, sortBy, sortDir]);
+    return window.api.entries.listAllIds({ groupId: selectedGroupId ?? void 0, filters });
+  }, [selectedGroupId, filters]);
   const handleAssign = reactExports.useCallback(async (groupId) => {
     const ids = [...selectedIds];
     if (groupId === null) await window.api.groups.removeEntries(ids);

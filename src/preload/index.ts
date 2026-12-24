@@ -71,6 +71,9 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('entries:listAll', opts),
     listAllCount: (opts: { groupId?: number; filters?: SearchFilters | null }): Promise<number> =>
       ipcRenderer.invoke('entries:listAllCount', opts),
+    // Ids of every entry in scope (Select → All), without fetching the rows.
+    listAllIds: (opts: { groupId?: number; filters?: SearchFilters | null }): Promise<number[]> =>
+      ipcRenderer.invoke('entries:listAllIds', opts),
     monthBuckets: (opts: { groupId?: number; filters?: SearchFilters | null; sortDir: 'asc' | 'desc' }): Promise<MonthBucket[]> =>
       ipcRenderer.invoke('entries:monthBuckets', opts),
     recentlyAdded: (opts: { groupId?: number; limit: number }): Promise<Entry[]> =>

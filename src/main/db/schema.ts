@@ -208,8 +208,16 @@ function applyMigrations(db: Database.Database): void {
     const set = db.prepare(`UPDATE entries SET plain_text = ? WHERE id = ?`)
     db.transaction(() => { for (const r of rows) set.run(plainTextFromJson(r.rich_text_json), r.id) })()
   }
-  // Superseded by idx_entries_ts_group_type, which has timestamp as its prefix.
-  db.exec(`DROP INDEX IF EXISTS idx_entries_timestamp`)
+  // Indexes that match the Files tab's sort orders exactly, so a page anywhere in
+  // the list reads only its own rows (LIMIT/OFFSET walks the index, not the table).
+  // The date order breaks ties by id, which idx_entries_ts_group_type can't give
+  // (group_id and type sit between timestamp and the rowid); without this index
+  // the last of 50,000 entries took ~50ms against ~5ms for the first page.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_timestamp ON entries(timestamp)`)
+  // Title and type: same title/type newest first, and the descending sort is the
+  // ascending one reversed, so one index serves both directions.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_title_ts ON entries(title, timestamp DESC)`)
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_type_ts ON entries(type, timestamp DESC)`)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)`)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_volume_id ON entries(volume_id)`)
 
