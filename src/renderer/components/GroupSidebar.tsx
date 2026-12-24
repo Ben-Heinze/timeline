@@ -4,6 +4,7 @@ import type { Group, GroupStats, Tag, ArtistPlaytime } from '../../shared/types'
 import TagEditor from './TagEditor'
 import { computeScope } from './scope'
 import PanelResizer from './PanelResizer'
+import { usePress, mouseHover, type MenuPoint } from './usePress'
 
 const PRESET_COLORS = [
   '#ef4444', '#f97316', '#f59e0b', '#84cc16',
@@ -81,7 +82,7 @@ interface GroupNodeProps {
   onEdit: (g: Group) => void
   onDelete: (id: number) => void
   onStartRename: (g: Group) => void
-  onContextMenu: (g: Group, e: React.MouseEvent) => void
+  onContextMenu: (g: Group, e: MenuPoint) => void
   rename: RenameState | null
   onRenameChange: (value: string) => void
   onRenameCommit: () => void
@@ -96,6 +97,9 @@ function GroupNode(props: GroupNodeProps) {
   } = props
   const [hovered, setHovered] = useState(false)
   const { group, children } = node
+  // Long-press opens the same menu as right-click (Rename / Edit / Delete), which
+  // also stands in for the hover-only edit buttons a finger can't reach
+  const press = usePress(p => onContextMenu(group, p))
   const isExpanded = expanded.has(group.id)
   const isSelected = selectedGroupId === group.id
   const isRenaming = rename?.id === group.id
@@ -104,8 +108,8 @@ function GroupNode(props: GroupNodeProps) {
   return (
     <>
       <div
-        onMouseEnter={() => setHovered(true)}
-        onMouseLeave={() => setHovered(false)}
+        {...press.handlers}
+        {...mouseHover(() => setHovered(true), () => setHovered(false))}
         onClick={() => { if (!isRenaming) onSelect(isSelected ? null : group.id) }}
         onDoubleClick={e => { if (!isRenaming) { e.stopPropagation(); onStartRename(group) } }}
         onContextMenu={e => onContextMenu(group, e)}
@@ -424,7 +428,7 @@ export default function GroupSidebar() {
     refreshGroups()
   }
 
-  const openMenu = (g: Group, e: React.MouseEvent) => {
+  const openMenu = (g: Group, e: MenuPoint) => {
     e.preventDefault()
     e.stopPropagation()
     setMenu({ x: e.clientX, y: e.clientY, group: g })

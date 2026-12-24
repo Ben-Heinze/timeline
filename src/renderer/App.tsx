@@ -88,6 +88,7 @@ export default function App() {
         errors: evt.failures,
         done: true,
         logPath: evt.logPath,
+        duplicates: evt.duplicates ?? 0,
       })
       refreshExtent()
       bumpRefreshKey()
@@ -181,7 +182,7 @@ function IngestProgressBar() {
   const ingestProgress = useStore(s => s.ingestProgress)
   const setIngestProgress = useStore(s => s.setIngestProgress)
   if (!ingestProgress) return null
-  const { total, completed, current, errors, done, logPath } = ingestProgress
+  const { total, completed, current, errors, done, logPath, duplicates = 0 } = ingestProgress
   const failed = errors.length
   const pct = total > 0 ? Math.round((completed / total) * 100) : 0
   const state: 'active' | 'success' | 'error' = !done ? 'active' : failed > 0 ? 'error' : 'success'
@@ -192,11 +193,13 @@ function IngestProgressBar() {
     error:   { bg: '#fef2f2', border: '#fecaca', track: '#fecaca', fill: '#ef4444', text: '#b91c1c' },
   }[state]
 
+  const imported = total - failed - duplicates
+  const dupNote = duplicates > 0 ? ` · ${duplicates} already in library` : ''
   const label = !done
     ? `Importing ${completed}/${total} files`
     : failed > 0
-      ? `${total - failed}/${total} files imported — ${failed} failed`
-      : `✓ ${total}/${total} files imported`
+      ? `${imported}/${total} files imported — ${failed} failed${dupNote}`
+      : `✓ ${imported}/${total} files imported${dupNote}`
 
   return (
     <div style={{
@@ -257,7 +260,10 @@ function IngestProgressBar() {
 function Main() {
   const { ingestProgress, syncProgress, selectedPeriod, selectedLocation, fileBrowserOpen, openJournalModal, activeView, setActiveView, searchFilters, settings, setSettings } = useStore()
   const browserOpen = fileBrowserOpen || selectedPeriod !== null || selectedLocation !== null
-  const bottomOpen = browserOpen || searchFilters !== null
+  // On the Files tab the search filters scope the main listing instead of
+  // opening the bottom search-results strip.
+  const searchStripOpen = searchFilters !== null && activeView !== 'files'
+  const bottomOpen = browserOpen || searchStripOpen
   const isSyncing = syncProgress !== null && syncProgress.phase !== 'done'
   const isImporting = ingestProgress !== null && !ingestProgress.done
   const [importPending, setImportPending] = useState<{ paths: string[]; preview: ImportPreview } | null>(null)
@@ -385,9 +391,9 @@ function Main() {
 
         <ProfileSwitcher />
 
-        {/* View tabs */}
+        {/* View tabs (wrap rather than run off a narrow or zoomed window) */}
         <div style={{
-          display: 'flex', background: 'var(--bg-subtle)', borderRadius: 7, padding: 2, gap: 1,
+          display: 'flex', flexWrap: 'wrap', minWidth: 0, background: 'var(--bg-subtle)', borderRadius: 7, padding: 2, gap: 1,
         }}>
           <button style={tabStyle(activeView === 'timeline')} onClick={() => setActiveView('timeline')}>
             Timeline

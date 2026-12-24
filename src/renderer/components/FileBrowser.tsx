@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useState, useCallback, useMemo, useR
 import { useStore } from '../store/useStore'
 import { useEntryContextMenu } from './EntryContextMenu'
 import type { Entry, FileViewMode, SpotifyPlay } from '../../shared/types'
-import { GridCell, ListRow, THUMB_SIZE, iconFor, toolBtn } from './entryDisplay'
+import { GridCell, ListRow, THUMB_SIZE, iconFor, toolBtn, SelectModeToggle } from './entryDisplay'
 import { computeScope, SECTION_KEY, SECTION_LABEL } from './scope'
 import { AssignDropdown } from './GroupPicker'
 
@@ -327,6 +327,7 @@ export default function FileBrowser() {
             }}
           >← Back</button>
         )}
+        <SelectModeToggle allIds={() => entriesRef.current.map(e => e.id)} />
         {selectedIds.size > 0 && (
           <AssignDropdown selectedIds={selectedIds} groups={groups} onAssign={handleAssign} />
         )}

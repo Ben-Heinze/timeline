@@ -42,11 +42,15 @@ electron.contextBridge.exposeInMainWorld("api", {
     searchCount: (filters) => electron.ipcRenderer.invoke("entries:searchCount", filters),
     listAll: (opts) => electron.ipcRenderer.invoke("entries:listAll", opts),
     listAllCount: (opts) => electron.ipcRenderer.invoke("entries:listAllCount", opts),
+    // Ids of every entry in scope (Select → All), without fetching the rows.
+    listAllIds: (opts) => electron.ipcRenderer.invoke("entries:listAllIds", opts),
     monthBuckets: (opts) => electron.ipcRenderer.invoke("entries:monthBuckets", opts),
     recentlyAdded: (opts) => electron.ipcRenderer.invoke("entries:recentlyAdded", opts),
     recentlyAddedCount: (opts) => electron.ipcRenderer.invoke("entries:recentlyAddedCount", opts),
     references: (entryId) => electron.ipcRenderer.invoke("entries:references", entryId),
     setReferences: (entryId, refEntryIds) => electron.ipcRenderer.invoke("entries:setReferences", entryId, refEntryIds),
+    // Which of these ids are still in the library (for file chips in journals).
+    existingIds: (ids) => electron.ipcRenderer.invoke("entries:existingIds", ids),
     referencedBy: (entryId) => electron.ipcRenderer.invoke("entries:referencedBy", entryId),
     get: (id) => electron.ipcRenderer.invoke("entries:get", id),
     update: (id, patch) => electron.ipcRenderer.invoke("entries:update", id, patch),

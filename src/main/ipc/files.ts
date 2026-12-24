@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import fs from 'fs/promises'
 import path from 'path'
-import sharp from 'sharp'
+import sharp from '../sharp'
 import { ipcMain, shell, dialog, BrowserWindow } from 'electron'
 import { resolveEntryFilePath, getMediaUrl } from '../media'
 import { IMAGE_EXTS } from '../ingest'

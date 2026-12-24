@@ -33,6 +33,12 @@ export const test = base.extend<{}, WorkerFixtures>({
       },
       timeout: 30_000,
     })
+    // E2E_APP_LOG=1 echoes the app's main-process output (console.log/warn, crashes)
+    // into the test log: the only window into the app on CI.
+    if (process.env.E2E_APP_LOG) {
+      app.process().stdout?.on('data', d => process.stdout.write(`[app] ${d}`))
+      app.process().stderr?.on('data', d => process.stdout.write(`[app:err] ${d}`))
+    }
     await use(app)
     await app.close().catch(() => {})
   }, { scope: 'worker' }],

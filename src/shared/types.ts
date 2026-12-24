@@ -28,6 +28,9 @@ export interface Entry {
   longitude: number | null
   gps_scanned: number               // 0 | 1 — file has been checked for GPS EXIF
   created_at: number
+  // Only on Files-tab pages (entries:listAll with limit/offset): the entry's own
+  // tag names, alphabetical and comma-separated, or null when it has none.
+  tag_names?: string | null
 }
 
 // Bulk date-correction of one or more entries.
@@ -319,6 +322,10 @@ export interface AppSettings {
   groupSidebarWidth: number
   eventsPanelWidth: number
   spotifyPanelWidth: number
+  // Touch / kiosk mode: finger-sized controls (see index.css [data-touch]).
+  touchMode: boolean
+  // Whole-interface zoom (webContents zoom factor), 1 = 100%.
+  uiScale: number
 }
 
 export interface FileInfo {
@@ -341,6 +348,8 @@ export interface IngestProgress {
   errors: IngestFailure[]
   done: boolean
   logPath: string | null
+  // Files skipped because the library already has identical bytes (known when done).
+  duplicates?: number
 }
 
 export interface IngestProgressEvent {
@@ -353,6 +362,8 @@ export interface IngestProgressEvent {
 export interface IngestDoneEvent {
   total: number
   imported: number
+  // Skipped as already in the library (same content hash).
+  duplicates: number
   failures: IngestFailure[]
   logPath: string | null
 }
@@ -376,6 +387,7 @@ export interface PhoneUploadProgressEvent {
 export interface PhoneUploadDoneEvent {
   received: number
   imported: number
+  duplicates: number
 }
 
 export interface SyncProgressEvent {

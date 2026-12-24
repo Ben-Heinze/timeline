@@ -6,6 +6,17 @@ interface Props {
   onClose: () => void
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+// "Received 12 items: 9 imported, 3 already in your library."
+function phoneDoneText(e: { received: number; imported: number; duplicates: number }): string {
+  const parts = [`${e.imported} imported`]
+  if (e.duplicates > 0) parts.push(`${e.duplicates} already in your library`)
+  const failed = e.received - e.imported - e.duplicates
+  if (failed > 0) parts.push(`${failed} failed`)
+  return `Received ${plural(e.received, 'item')}: ${parts.join(', ')}.`
+}
+
 export default function ImportFromPhoneModal({ onClose }: Props) {
   const [info, setInfo] = useState<PhoneStartResult | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -30,8 +41,7 @@ export default function ImportFromPhoneModal({ onClose }: Props) {
   // Live upload status from the receiver.
   useEffect(() => {
     const offProgress = window.api.phone.onUploadProgress(e => setStatus(`Receiving ${e.file}…`))
-    const offDone = window.api.phone.onUploadDone(e =>
-      setStatus(`Received ${e.received} item${e.received === 1 ? '' : 's'} — check the timeline.`))
+    const offDone = window.api.phone.onUploadDone(e => setStatus(phoneDoneText(e)))
     return () => { offProgress(); offDone() }
   }, [])
 

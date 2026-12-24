@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } 
 import { useStore } from '../store/useStore'
 import { useEntryContextMenu } from './EntryContextMenu'
 import type { Entry, FileViewMode as ViewMode, MonthBucket } from '../../shared/types'
-import { GridCell, ListRow, THUMB_SIZE, iconFor, toolBtn } from './entryDisplay'
+import { GridCell, ListRow, THUMB_SIZE, iconFor, toolBtn, SelectModeToggle, listGridTemplate, type ListColumns } from './entryDisplay'
 import { AssignDropdown } from './GroupPicker'
 
 type SortBy = 'date' | 'title' | 'type' | 'tag'
@@ -20,7 +20,7 @@ function monthYearLabel(ms: number): string {
 // the visible range demands, not fetched or held in full up front.
 const ROW_GAP = 8
 const H_PADDING = 12
-const LIST_ROW_HEIGHT = 38
+const LIST_ROW_HEIGHT = 48
 const HEADER_ROW_HEIGHT = 34
 const OVERSCAN_PX = 600
 const PAGE_SIZE = 300
@@ -86,7 +86,11 @@ export default function FilesView() {
     setActiveEntryId,
     selectedIds, setSelection, lastSelectedId,
     groups,
+    searchFilters, setSearchFilters,
   } = useStore()
+  // The search bar's filters scope this whole view (sorting and month headers
+  // still apply); the separate bottom search-results strip is hidden on this tab.
+  const filters = searchFilters
 
   const [viewMode, setViewMode] = useState<ViewMode>('medium')
   const [sortBy, setSortBy] = useState<SortBy>('date')
@@ -138,17 +142,17 @@ export default function FilesView() {
     bumpCacheVersion()
 
     const groupId = selectedGroupId ?? undefined
-    window.api.entries.listAllCount({ groupId }).then(count => {
+    window.api.entries.listAllCount({ groupId, filters }).then(count => {
       if (epochRef.current === epoch) setTotal(count)
     })
     if (sortBy === 'date') {
-      window.api.entries.monthBuckets({ groupId, sortDir }).then(buckets => {
+      window.api.entries.monthBuckets({ groupId, filters, sortDir }).then(buckets => {
         if (epochRef.current === epoch) setMonthBuckets(buckets)
       })
     } else {
       setMonthBuckets([])
     }
-  }, [selectedGroupId, sortBy, sortDir])
+  }, [selectedGroupId, filters, sortBy, sortDir])
 
   // Filter/sort identity changed: everything already loaded is invalid, and the
   // old scroll position/collapsed months are meaningless — reset to the top.
@@ -161,7 +165,7 @@ export default function FilesView() {
     reload()
     // scrollRef is a stable ref object; reload is recreated with these same deps
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedGroupId, sortBy, sortDir])
+  }, [selectedGroupId, filters, sortBy, sortDir])
 
   // An action was applied (tag/person edit, delete, group change, ingest) and
   // bumped refreshKey: refresh the data in place while keeping the user where
@@ -231,6 +235,11 @@ export default function FilesView() {
 
   const onActivate = useCallback((entry: Entry) => setActiveEntryId(entry.id), [setActiveEntryId])
 
+  // Every entry in the current scope (group + filters), not just loaded pages
+  const selectAllIds = useCallback(async () => {
+    return window.api.entries.listAllIds({ groupId: selectedGroupId ?? undefined, filters })
+  }, [selectedGroupId, filters])
+
   const handleAssign = useCallback(async (groupId: number | null) => {
     const ids = [...selectedIds]
     // null is the dropdown's "Remove from group" signal: move entries up to
@@ -284,6 +293,35 @@ export default function FilesView() {
   }, [rows])
   const totalHeight = offsets[offsets.length - 1] ?? 0
 
+  // Month header pinned to the top while its month scrolls past; the next
+  // month's header pushes it up as it arrives.
+  const headerRowIdx = useMemo(() => rows.flatMap((r, i) => r.kind === 'header' ? [i] : []), [rows])
+  let stickyIdx = -1
+  for (let lo = 0, hi = headerRowIdx.length - 1; lo <= hi;) {
+    const mid = (lo + hi) >> 1
+    if (offsets[headerRowIdx[mid]] <= scrollTop) { stickyIdx = mid; lo = mid + 1 } else hi = mid - 1
+  }
+  const sticky = stickyIdx >= 0 && offsets[headerRowIdx[stickyIdx]] < scrollTop
+    ? (() => {
+        const rowIdx = headerRowIdx[stickyIdx]
+        const next = headerRowIdx[stickyIdx + 1]
+        const push = next != null ? Math.min(0, offsets[next] - scrollTop - HEADER_ROW_HEIGHT) : 0
+        return { row: rows[rowIdx] as Extract<Row, { kind: 'header' }>, rowIdx, push }
+      })()
+    : null
+
+  // List columns by available width: Group and Length from 820px, Tags from 1020px.
+  const listColumns = useMemo<ListColumns>(() => ({
+    group: viewportWidth >= 820, length: viewportWidth >= 820, tags: viewportWidth >= 1020,
+  }), [viewportWidth])
+  const groupsById = useMemo(() => new Map(groups.map(g => [g.id, g])), [groups])
+
+  // Clicking a column title sorts by it; clicking the current one flips direction.
+  const sortByColumn = (s: SortBy) => {
+    if (s === sortBy) setSortDir(d => d === 'asc' ? 'desc' : 'asc')
+    else { setSortBy(s); setSortDir(s === 'date' ? 'desc' : 'asc') }
+  }
+
   const startIdx = rows.length ? findRowAt(offsets, Math.max(0, scrollTop - OVERSCAN_PX)) : 0
   const endIdx = rows.length ? findRowAt(offsets, scrollTop + viewportHeight + OVERSCAN_PX) : -1
 
@@ -310,7 +348,7 @@ export default function FilesView() {
     for (let p = firstPage; p <= lastPage; p++) {
       if (pageCacheRef.current.has(p) || inFlightRef.current.has(p)) continue
       inFlightRef.current.add(p)
-      window.api.entries.listAll({ groupId, sortBy, sortDir, limit: PAGE_SIZE, offset: p * PAGE_SIZE }).then(page => {
+      window.api.entries.listAll({ groupId, filters, sortBy, sortDir, limit: PAGE_SIZE, offset: p * PAGE_SIZE }).then(page => {
         inFlightRef.current.delete(p)
         if (epochRef.current !== epoch) return
         pageCacheRef.current.set(p, page)
@@ -322,12 +360,15 @@ export default function FilesView() {
     // that invalidates the cache without changing total/scroll) forces the visible
     // pages to refetch. The loop skips already-cached/in-flight pages, so the
     // per-page bump on load can't spin — it just fills any still-missing pages.
-  }, [total, minVisibleIndex, maxVisibleIndex, selectedGroupId, sortBy, sortDir, cacheVersion])
+  }, [total, minVisibleIndex, maxVisibleIndex, selectedGroupId, filters, sortBy, sortDir, cacheVersion])
 
   const renderEntry = (entry: Entry) => {
     const selected = selectedIds.has(entry.id)
     const common = { entry, selected, onSelect, onActivate, onContextMenu: onEntryContextMenu }
-    if (viewMode === 'list') return <ListRow key={entry.id} {...common} />
+    if (viewMode === 'list') {
+      const g = entry.group_id != null ? groupsById.get(entry.group_id) : undefined
+      return <ListRow key={entry.id} {...common} columns={listColumns} group={g ? { name: g.name, color: g.color } : null} />
+    }
     return <GridCell key={entry.id} {...common} size={THUMB_SIZE[viewMode]} />
   }
 
@@ -339,6 +380,45 @@ export default function FilesView() {
       ? <ListSkeleton key={`sk-${globalIndex}`} />
       : <GridSkeleton key={`sk-${globalIndex}`} size={THUMB_SIZE[viewMode]} />
   }
+
+  const monthHeader = (row: Extract<Row, { kind: 'header' }>, style: React.CSSProperties, onClick: () => void, key?: string) => (
+    <header
+      key={key}
+      onClick={onClick}
+      title={row.collapsed ? 'Expand month' : 'Collapse month'}
+      style={{
+        height: row.height, boxSizing: 'border-box',
+        background: 'var(--bg-surface)',
+        padding: '10px 14px 6px', fontSize: 12, fontWeight: 700,
+        color: 'var(--text-2)', letterSpacing: 0.4,
+        borderBottom: '1px solid var(--border-light)',
+        cursor: 'pointer', userSelect: 'none',
+        display: 'flex', alignItems: 'center', gap: 6,
+        ...style,
+      }}
+    >
+      <span style={{
+        display: 'inline-block', fontSize: 10, color: 'var(--text-4)',
+        transform: row.collapsed ? 'rotate(-90deg)' : 'rotate(0deg)',
+        transition: 'transform 0.12s ease',
+      }}>▾</span>
+      {row.label}
+      <span style={{ color: 'var(--text-4)', fontWeight: 400 }}>
+        {row.count}
+      </span>
+    </header>
+  )
+
+  const colTitle = (label: string, s?: SortBy, align: 'start' | 'end' = 'start') => (
+    <span
+      onClick={s ? () => sortByColumn(s) : undefined}
+      title={s ? 'Sort by ' + label.toLowerCase() : undefined}
+      style={{
+        cursor: s ? 'pointer' : 'default', justifySelf: align, whiteSpace: 'nowrap',
+        color: s === sortBy ? 'var(--text)' : undefined,
+      }}
+    >{label}{s === sortBy ? (sortDir === 'asc' ? ' ↑' : ' ↓') : ''}</span>
+  )
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--bg-surface)' }}>
@@ -385,6 +465,9 @@ export default function FilesView() {
           {sortDir === 'desc' ? '↓' : '↑'}
         </button>
 
+        <div style={{ width: 1, height: 18, background: 'var(--border)', margin: '0 4px' }} />
+        <SelectModeToggle allIds={selectAllIds} />
+
         {selectedIds.size > 0 && (
           <>
             <div style={{ width: 1, height: 18, background: 'var(--border)', margin: '0 4px' }} />
@@ -392,13 +475,34 @@ export default function FilesView() {
           </>
         )}
 
+        {filters && (
+          <>
+            <div style={{ width: 1, height: 18, background: 'var(--border)', margin: '0 4px' }} />
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6,
+              fontSize: 12, padding: '2px 4px 2px 8px', borderRadius: 10,
+              background: 'var(--bg-selected)', color: 'var(--text-2)',
+            }}>
+              Filtered
+              <button
+                onClick={() => setSearchFilters(null)}
+                title="Clear search filters"
+                style={{
+                  background: 'none', border: 'none', cursor: 'pointer',
+                  color: 'var(--text-3)', fontSize: 13, lineHeight: 1, padding: '0 4px',
+                }}
+              >✕</button>
+            </span>
+          </>
+        )}
+
         <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-3)' }}>
-          {total} {total === 1 ? 'item' : 'items'}
+          {total} {filters ? (total === 1 ? 'match' : 'matches') : (total === 1 ? 'item' : 'items')}
         </span>
       </div>
 
       {/* Recently Added */}
-      {recentTotal > 0 && (
+      {recentTotal > 0 && !filters && (
         <div style={{ borderBottom: '1px solid var(--border-light)', background: 'var(--bg-surface)', flexShrink: 0 }}>
           <header
             onClick={() => setRecentCollapsed(c => !c)}
@@ -437,14 +541,49 @@ export default function FilesView() {
         </div>
       )}
 
+      {viewMode === 'list' && total > 0 && (
+        <div
+          data-list-columns
+          style={{
+            display: 'grid', gridTemplateColumns: listGridTemplate(listColumns), gap: 12,
+            padding: '6px 14px 6px 17px', flexShrink: 0,
+            borderBottom: '1px solid var(--border-light)', background: 'var(--bg-muted)',
+            fontSize: 11, fontWeight: 700, letterSpacing: 0.5, textTransform: 'uppercase', color: 'var(--text-4)',
+            overflow: 'hidden', scrollbarGutter: 'stable',
+          }}
+        >
+          <span />
+          {colTitle('Title', 'title')}
+          {listColumns.group && colTitle('Group')}
+          {listColumns.tags && colTitle('Tags', 'tag')}
+          {colTitle('Type', 'type')}
+          {listColumns.length && colTitle('Length')}
+          {colTitle('Date', 'date')}
+        </div>
+      )}
       {/* Body */}
-      <div ref={scrollRef} onScroll={onScroll} style={{ flex: 1, overflowY: 'auto', minHeight: 0, position: 'relative' }}>
+      <div ref={scrollRef} onScroll={onScroll} style={{ flex: 1, overflowY: 'auto', minHeight: 0, position: 'relative', scrollbarGutter: 'stable' }}>
+        {sticky && (
+          // Zero-height sticky anchor: the header overlays the rows without
+          // taking space in the list, so row offsets stay as computed.
+          <div style={{ position: 'sticky', top: 0, height: 0, zIndex: 3 }}>
+            {monthHeader(sticky.row, {
+              position: 'absolute', left: 0, right: 0, top: sticky.push,
+              boxShadow: '0 1px 4px rgba(0,0,0,0.06)',
+            }, () => {
+              // Collapsing from the pinned header: bring that header to the top so
+              // the view doesn't land somewhere in a later month.
+              toggleBucket(sticky.row.bucketStart)
+              if (scrollRef.current) scrollRef.current.scrollTop = offsets[sticky.rowIdx]
+            }, 'sticky')}
+          </div>
+        )}
         {total === 0 ? (
           <div style={{
             height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
             color: 'var(--text-4)', fontSize: 13,
           }}>
-            No entries
+            {filters ? 'No matches' : 'No entries'}
           </div>
         ) : (
           <div style={{ position: 'relative', height: totalHeight }}>
@@ -452,32 +591,7 @@ export default function FilesView() {
               const index = startIdx + i
               const top = offsets[index]
               if (row.kind === 'header') {
-                return (
-                  <header
-                    key={`h-${index}`}
-                    onClick={() => toggleBucket(row.bucketStart)}
-                    title={row.collapsed ? 'Expand month' : 'Collapse month'}
-                    style={{
-                      position: 'absolute', top, left: 0, right: 0, height: row.height,
-                      background: 'var(--bg-surface)',
-                      padding: '10px 14px 6px', fontSize: 12, fontWeight: 700,
-                      color: 'var(--text-2)', letterSpacing: 0.4,
-                      borderBottom: '1px solid var(--border-light)',
-                      cursor: 'pointer', userSelect: 'none',
-                      display: 'flex', alignItems: 'center', gap: 6,
-                    }}
-                  >
-                    <span style={{
-                      display: 'inline-block', fontSize: 10, color: 'var(--text-4)',
-                      transform: row.collapsed ? 'rotate(-90deg)' : 'rotate(0deg)',
-                      transition: 'transform 0.12s ease',
-                    }}>▾</span>
-                    {row.label}
-                    <span style={{ color: 'var(--text-4)', fontWeight: 400 }}>
-                      {row.count}
-                    </span>
-                  </header>
-                )
+                return monthHeader(row, { position: 'absolute', top, left: 0, right: 0 }, () => toggleBucket(row.bucketStart), `h-${index}`)
               }
               if (viewMode === 'list') {
                 return (

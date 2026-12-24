@@ -4,6 +4,7 @@ import crypto from 'crypto'
 import { getDb } from './db'
 import { getFilesPath, ensureLibraryDirs } from './library'
 import { detectType } from './ingest'
+import { noteSelfWrite } from './sync/selfWrites'
 
 const TOTAL_FILES = 1000
 const DENSE_DAYS = 3               // day buckets guaranteed to hold DENSE_MIN+ files
@@ -219,6 +220,7 @@ export async function generateTestData(): Promise<TestDataResult> {
       const type = detectType(ext)
       const fileName = `test_${runId}_${String(n + 1).padStart(4, '0')}${ext}`
       const content = `timeline test file ${runId} ${n + 1}\n`
+      noteSelfWrite(path.join(destDir, fileName))
       await fs.writeFile(path.join(destDir, fileName), content)
       const { latitude, longitude } = decideLocation(type, slot.theme)
       pending.push({

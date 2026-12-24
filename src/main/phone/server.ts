@@ -8,7 +8,8 @@ import busboy from 'busboy'
 import { app } from 'electron'
 import type { WebContents } from 'electron'
 import type { AddressInfo } from 'net'
-import { ingestFiles } from '../ingest'
+import { ingestFiles, computeFileHash } from '../ingest'
+import { findEntryByHash } from '../db/queries/entries'
 import { writeImportErrorLog } from '../ipc/ingest'
 import { renderUploadPage } from './uploadPage'
 import type { PhoneStartResult, IngestDoneEvent, IngestFailure } from '../../shared/types'
@@ -39,6 +40,29 @@ let progressSender: WebContents | null = null
 // interleave on the single shared progress banner. Uploads still stream to disk
 // concurrently; only ingestFiles() runs one batch at a time.
 let ingestChain: Promise<void> = Promise.resolve()
+
+// The upload page sends one file per request, a few at a time. Importing each
+// request on its own made the banner read "1/1" for every photo and never add
+// up duplicates, so finished files wait here and are imported as one batch once
+// uploads have been quiet for BATCH_QUIET_MS.
+const BATCH_QUIET_MS = 1500
+let activeUploads = 0
+let pendingFiles: string[] = []
+let pendingDirs: string[] = []
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleFlush(): void {
+  if (flushTimer) clearTimeout(flushTimer)
+  flushTimer = null
+  if (activeUploads > 0) return
+  flushTimer = setTimeout(() => {
+    flushTimer = null
+    if (activeUploads > 0) return
+    const files = pendingFiles, dirs = pendingDirs
+    pendingFiles = []; pendingDirs = []
+    enqueueIngest(files, dirs)
+  }, BATCH_QUIET_MS)
+}
 
 function send(channel: string, data: unknown): void {
   if (progressSender && !progressSender.isDestroyed()) progressSender.send(channel, data)
@@ -118,6 +142,20 @@ async function handleUpload(req: http.IncomingMessage, res: http.ServerResponse)
   // Per-request subdir keeps two concurrent phones from colliding on filenames.
   const reqDir = path.join(stagingDir, crypto.randomBytes(4).toString('hex'))
   await fs.mkdir(reqDir, { recursive: true })
+  activeUploads++
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null }
+  let finished = false
+  const finish = (files: string[]) => {
+    if (finished) return
+    finished = true
+    activeUploads = Math.max(0, activeUploads - 1)
+    if (files.length) console.log(`[phone] upload finished: ${files.length} file(s), ${activeUploads} still uploading`)
+    pendingFiles.push(...files)
+    pendingDirs.push(reqDir)
+    scheduleFlush()
+  }
+  // Fires after our response is sent, or when the phone gives up mid-upload.
+  res.on('close', () => finish([]))
 
   const bb = busboy({ headers: req.headers, limits: { fileSize: MAX_FILE_BYTES, files: MAX_FILES } })
   const used = new Set<string>()
@@ -152,48 +190,62 @@ async function handleUpload(req: http.IncomingMessage, res: http.ServerResponse)
 
   bb.on('close', async () => {
     await Promise.all(writes)
+    // Tell the phone which files the library already has, so it can say so
+    // per file rather than reporting every one as new.
+    let duplicates = 0
+    for (const f of completed) {
+      try { if (findEntryByHash(await computeFileHash(f))) duplicates++ } catch {}
+    }
     // Respond as soon as bytes are on disk — from the phone's side the upload is done.
     // Ingest runs afterward on the desktop and drives the shared progress banner.
     if (!res.headersSent) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ ok: true, received: completed.length }))
+      res.end(JSON.stringify({ ok: true, received: completed.length, duplicates }))
     }
-    enqueueIngest(completed, reqDir)
+    finish(completed)
   })
 
   bb.on('error', () => {
     if (!res.headersSent) res.writeHead(500).end()
+    finish([])
   })
 
   req.pipe(bb)
 }
 
-function enqueueIngest(files: string[], reqDir: string): void {
-  ingestChain = ingestChain.then(() => runIngest(files, reqDir))
+function enqueueIngest(files: string[], reqDirs: string[]): void {
+  ingestChain = ingestChain.then(() => runIngest(files, reqDirs))
 }
 
-async function runIngest(files: string[], reqDir: string): Promise<void> {
+async function removeDirs(dirs: string[]): Promise<void> {
+  await Promise.all(dirs.map(d => fs.rm(d, { recursive: true, force: true }).catch(() => {})))
+}
+
+async function runIngest(files: string[], reqDirs: string[]): Promise<void> {
   if (files.length === 0) {
-    await fs.rm(reqDir, { recursive: true, force: true }).catch(() => {})
+    await removeDirs(reqDirs)
     return
   }
+  console.log(`[phone] importing a batch of ${files.length} file(s)`)
   try {
     // Reuse the full desktop ingest pipeline: hashing, dedup, thumbnails, EXIF/GPS, DB insert.
     // Forward to the same channels the desktop importer uses so App.tsx's banner just works.
-    const { failures, total } = await ingestFiles(files, 'copy', null, (p) => send('ingest:progress', p))
+    const { insertedIds, failures, total, duplicates } = await ingestFiles(files, 'copy', null, (p) => send('ingest:progress', p))
     const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null
-    const imported = total - failures.length
-    const done: IngestDoneEvent = { total, imported, failures, logPath }
+    const imported = insertedIds.length
+    console.log(`[phone] batch done: ${imported} imported, ${duplicates} already in library, ${failures.length} failed`)
+    const done: IngestDoneEvent = { total, imported, duplicates, failures, logPath }
     send('ingest:done', done)
-    send('phone:upload-done', { received: files.length, imported })
+    send('phone:upload-done', { received: files.length, imported, duplicates })
   } catch (e) {
     const failures: IngestFailure[] = [{ file: files.join(', '), error: (e as Error).message ?? String(e) }]
+    console.warn(`[phone] batch failed: ${failures[0].error}`)
     const logPath = await writeImportErrorLog(failures)
-    send('ingest:done', { total: files.length, imported: 0, failures, logPath } satisfies IngestDoneEvent)
-    send('phone:upload-done', { received: files.length, imported: 0 })
+    send('ingest:done', { total: files.length, imported: 0, duplicates: 0, failures, logPath } satisfies IngestDoneEvent)
+    send('phone:upload-done', { received: files.length, imported: 0, duplicates: 0 })
   } finally {
     // ingestFiles copies into the library, so the staging copies are safe to remove.
-    await fs.rm(reqDir, { recursive: true, force: true }).catch(() => {})
+    await removeDirs(reqDirs)
   }
 }
 
@@ -257,6 +309,14 @@ async function doStart(sender: WebContents): Promise<PhoneStartResult> {
 }
 
 async function doStop(): Promise<void> {
+  // Import whatever finished uploading before the staging folder goes away.
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null }
+  if (pendingFiles.length || pendingDirs.length) {
+    const files = pendingFiles, dirs = pendingDirs
+    pendingFiles = []; pendingDirs = []
+    enqueueIngest(files, dirs)
+  }
+  activeUploads = 0
   if (server) {
     const srv = server
     server = null
@@ -269,6 +329,7 @@ async function doStop(): Promise<void> {
   }
   port = 0
   token = ''
+  await ingestChain
   progressSender = null
   if (stagingDir) {
     const dir = stagingDir

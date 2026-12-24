@@ -67,11 +67,14 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('entries:search', filters, page),
     searchCount: (filters: SearchFilters): Promise<number> =>
       ipcRenderer.invoke('entries:searchCount', filters),
-    listAll: (opts: { groupId?: number; sortBy: 'date' | 'title' | 'type' | 'tag'; sortDir: 'asc' | 'desc' } & PageParams): Promise<Entry[]> =>
+    listAll: (opts: { groupId?: number; filters?: SearchFilters | null; sortBy: 'date' | 'title' | 'type' | 'tag'; sortDir: 'asc' | 'desc' } & Partial<PageParams>): Promise<Entry[]> =>
       ipcRenderer.invoke('entries:listAll', opts),
-    listAllCount: (opts: { groupId?: number }): Promise<number> =>
+    listAllCount: (opts: { groupId?: number; filters?: SearchFilters | null }): Promise<number> =>
       ipcRenderer.invoke('entries:listAllCount', opts),
-    monthBuckets: (opts: { groupId?: number; sortDir: 'asc' | 'desc' }): Promise<MonthBucket[]> =>
+    // Ids of every entry in scope (Select → All), without fetching the rows.
+    listAllIds: (opts: { groupId?: number; filters?: SearchFilters | null }): Promise<number[]> =>
+      ipcRenderer.invoke('entries:listAllIds', opts),
+    monthBuckets: (opts: { groupId?: number; filters?: SearchFilters | null; sortDir: 'asc' | 'desc' }): Promise<MonthBucket[]> =>
       ipcRenderer.invoke('entries:monthBuckets', opts),
     recentlyAdded: (opts: { groupId?: number; limit: number }): Promise<Entry[]> =>
       ipcRenderer.invoke('entries:recentlyAdded', opts),
@@ -81,6 +84,9 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('entries:references', entryId),
     setReferences: (entryId: number, refEntryIds: number[]): Promise<Entry[]> =>
       ipcRenderer.invoke('entries:setReferences', entryId, refEntryIds),
+    // Which of these ids are still in the library (for file chips in journals).
+    existingIds: (ids: number[]): Promise<number[]> =>
+      ipcRenderer.invoke('entries:existingIds', ids),
     referencedBy: (entryId: number): Promise<Entry[]> =>
       ipcRenderer.invoke('entries:referencedBy', entryId),
     get: (id: number) =>

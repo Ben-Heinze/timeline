@@ -16,10 +16,10 @@ install:
     nix-shell shell.nix --run "npm install"
     ELECTRON_NIX=$(nix-build --no-out-link '<nixpkgs>' -A electron 2>/dev/null)
     ln -sf "$ELECTRON_NIX/bin/electron" node_modules/electron/dist/electron
-    nix-shell shell.nix --run "npm run rebuild"
+    nix-shell shell.nix --run "npm run rebuild && npm run setup:sharp-wasm"
 
 rebuild:
-    nix-shell shell.nix --run "npm run rebuild"
+    nix-shell shell.nix --run "npm run rebuild && npm run setup:sharp-wasm"
 
 # NixOS can't run electron-builder's bundled FHS tools (7za/mksquashfs), so
 # only the unpacked dir builds locally — installers come from the GitHub

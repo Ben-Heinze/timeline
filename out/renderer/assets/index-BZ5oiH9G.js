@@ -7196,10 +7196,21 @@ const useStore = create((set) => ({
   setVisibleRange: (range) => set({ visibleRange: range }),
   setZoomLevel: (level) => set({ zoomLevel: level }),
   setActiveView: (view) => set({ activeView: view }),
+  focusPersonId: null,
+  openPerson: (id2) => set({ activeView: "people", focusPersonId: id2, activeEntryId: null }),
+  clearFocusPerson: () => set({ focusPersonId: null }),
   setSettings: (s) => set({ settings: s }),
   setHistogramBuckets: (buckets) => set({ histogramBuckets: buckets }),
   setGroups: (groups) => set({ groups }),
   setSelection: (ids, lastId) => set({ selectedIds: ids, lastSelectedId: lastId }),
+  selectMode: false,
+  setSelectMode: (on) => set({ selectMode: on }),
+  toggleSelected: (id2) => set((s) => {
+    const next = new Set(s.selectedIds);
+    if (next.has(id2)) next.delete(id2);
+    else next.add(id2);
+    return { selectedIds: next, lastSelectedId: id2 };
+  }),
   setActiveEntryId: (id2) => set({ activeEntryId: id2 }),
   setSelectedPeriod: (period) => set(period !== null ? { selectedPeriod: period, selectedLocation: null } : { selectedPeriod: period }),
   setSelectedLocation: (entries) => set(entries !== null ? { selectedLocation: entries, selectedPeriod: null } : { selectedLocation: entries }),
@@ -7511,11 +7522,13 @@ function Scrollbar({ dataExtent, visibleRange, onPan }) {
     const onUp = () => {
       dragRef.current = null;
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
   }, [dFrom, dTo, dataRange, vRange, onPan]);
   return /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -7534,7 +7547,7 @@ function Scrollbar({ dataExtent, visibleRange, onPan }) {
       children: /* @__PURE__ */ jsxRuntimeExports.jsx(
         "div",
         {
-          onMouseDown: (e) => {
+          onPointerDown: (e) => {
             dragRef.current = { startX: e.clientX, startFrom: vFrom };
             e.stopPropagation();
             e.preventDefault();
@@ -7549,7 +7562,8 @@ function Scrollbar({ dataExtent, visibleRange, onPan }) {
             background: "var(--scrollbar-thumb)",
             borderRadius: 4,
             cursor: "grab",
-            minWidth: 24
+            minWidth: 24,
+            touchAction: "none"
           }
         }
       )
@@ -7976,24 +7990,23 @@ function TimelineCanvas() {
     ctx.lineTo(YAXIS_W - 0.5, chartH);
     ctx.stroke();
   }, [visibleRange, bucketSegments, groups, selectedPeriod, size, zoomLevel, dateRangeSelection, dataExtent, themeVars, curveMode, curveTension, barScaleMode, eventLanes, eventBandH, spotifyPanelOpen, listeningBuckets]);
+  const stepPeriod = reactExports.useCallback((dir) => {
+    if (zoomRef.current === "month") {
+      const [from2, to] = rangeRef.current;
+      const newYear = new Date((from2 + to) / 2).getFullYear() + dir;
+      setSelectedYear(newYear);
+      setVisibleRange([new Date(newYear, 0, 1).getTime(), new Date(newYear + 1, 0, 1).getTime()]);
+    } else if (zoomRef.current === "day") {
+      const [from2] = rangeRef.current;
+      const newMonthStart = addMonths(monthStartMs(from2), dir);
+      setSelectedMonthStart(newMonthStart);
+      setVisibleRange([newMonthStart, addMonths(newMonthStart, 1)]);
+    }
+  }, [setVisibleRange, setSelectedYear, setSelectedMonthStart]);
   const handleWheel = reactExports.useCallback((e) => {
     e.preventDefault();
-    if (zoomRef.current === "month") {
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        const [from22, to2] = rangeRef.current;
-        const newYear = new Date((from22 + to2) / 2).getFullYear() + (e.deltaY > 0 ? 1 : -1);
-        setSelectedYear(newYear);
-        setVisibleRange([new Date(newYear, 0, 1).getTime(), new Date(newYear + 1, 0, 1).getTime()]);
-      }
-      return;
-    }
-    if (zoomRef.current === "day") {
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        const [from22] = rangeRef.current;
-        const newMonthStart = addMonths(monthStartMs(from22), e.deltaY > 0 ? 1 : -1);
-        setSelectedMonthStart(newMonthStart);
-        setVisibleRange([newMonthStart, addMonths(newMonthStart, 1)]);
-      }
+    if (zoomRef.current === "month" || zoomRef.current === "day") {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) stepPeriod(e.deltaY > 0 ? 1 : -1);
       return;
     }
     const [from2, to] = rangeRef.current;
@@ -8015,7 +8028,7 @@ function TimelineCanvas() {
       }
     }
     setVisibleRange([newFrom, newTo]);
-  }, [setVisibleRange, setSelectedYear, setSelectedMonthStart]);
+  }, [setVisibleRange, stepPeriod]);
   reactExports.useEffect(() => {
     const canvas2 = canvasRef.current;
     if (!canvas2) return;
@@ -8033,8 +8046,12 @@ function TimelineCanvas() {
       selAnchorRef.current = null;
       setDateRangeSelection(null);
     };
-    window.addEventListener("mouseup", onUp);
-    return () => window.removeEventListener("mouseup", onUp);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
   }, [rangeSelectMode, setPendingDateRange, setDateRangeSelection]);
   reactExports.useEffect(() => {
     const onKey = (e) => {
@@ -8062,55 +8079,32 @@ function TimelineCanvas() {
   }, [setVisibleRange, setSelectedPeriod]);
   const drag = reactExports.useRef(null);
   const [grabbing, setGrabbing] = reactExports.useState(false);
+  const pointers = reactExports.useRef(/* @__PURE__ */ new Map());
+  const pinch = reactExports.useRef(null);
+  const gestureConsumed = reactExports.useRef(false);
+  const levelChangeRef = reactExports.useRef(() => {
+  });
   const [hover, setHover] = reactExports.useState(null);
-  const onMouseDown = reactExports.useCallback((e) => {
-    if (rangeSelectMode) {
-      const canvas2 = canvasRef.current;
-      if (!canvas2) return;
-      const rect = canvas2.getBoundingClientRect();
-      const cx = e.clientX - rect.left;
-      const [from2, to] = rangeRef.current;
-      const ts = from2 + cx / rect.width * (to - from2);
-      selAnchorRef.current = ts;
-      setDateRangeSelection([ts, ts]);
-    } else {
-      const [from2, to] = rangeRef.current;
-      drag.current = { startX: e.clientX, fromMs: from2, toMs: to, moved: false };
-    }
-  }, [rangeSelectMode, setDateRangeSelection]);
-  const onMouseMove = reactExports.useCallback((e) => {
-    if (rangeSelectMode) {
-      setHover(null);
-      if (selAnchorRef.current === null) return;
-      const canvas22 = canvasRef.current;
-      if (!canvas22) return;
-      const rect2 = canvas22.getBoundingClientRect();
-      const cx2 = e.clientX - rect2.left;
-      const [from2, to] = rangeRef.current;
-      const ts = from2 + cx2 / rect2.width * (to - from2);
-      const anchor = selAnchorRef.current;
-      setDateRangeSelection([Math.min(anchor, ts), Math.max(anchor, ts)]);
-      return;
-    }
+  const tsAtClientX = reactExports.useCallback((clientX) => {
+    const canvas2 = canvasRef.current;
+    if (!canvas2) return null;
+    const rect = canvas2.getBoundingClientRect();
+    const [from2, to] = rangeRef.current;
+    return from2 + (clientX - rect.left - YAXIS_W) / (rect.width - YAXIS_W) * (to - from2);
+  }, []);
+  const rangeSelectTs = reactExports.useCallback((clientX) => {
+    const canvas2 = canvasRef.current;
+    if (!canvas2) return null;
+    const rect = canvas2.getBoundingClientRect();
+    const [from2, to] = rangeRef.current;
+    return from2 + (clientX - rect.left) / rect.width * (to - from2);
+  }, []);
+  const updateHover = reactExports.useCallback((clientX, clientY) => {
     const canvas2 = canvasRef.current;
     if (!canvas2) return;
-    const d = drag.current;
-    if (d && zoomRef.current !== "month" && zoomRef.current !== "day") {
-      const dx = e.clientX - d.startX;
-      if (Math.abs(dx) > 4) {
-        d.moved = true;
-        setGrabbing(true);
-      }
-      if (d.moved) {
-        setHover(null);
-        const shift2 = -(dx / canvas2.getBoundingClientRect().width) * (d.toMs - d.fromMs);
-        setVisibleRange([d.fromMs + shift2, d.toMs + shift2]);
-        return;
-      }
-    }
     const rect = canvas2.getBoundingClientRect();
-    const cx = e.clientX - rect.left;
-    const cy = e.clientY - rect.top;
+    const cx = clientX - rect.left;
+    const cy = clientY - rect.top;
     const hitEvent = eventAt(cx, cy, rect);
     if (hitEvent) {
       setHover({ x: cx, y: cy, eventId: hitEvent.id });
@@ -8153,26 +8147,20 @@ function TimelineCanvas() {
       }
     }
     setHover(found2 !== null ? { x: cx, y: cy, ...found2 } : null);
-  }, [rangeSelectMode, setDateRangeSelection, setVisibleRange, bucketSegments, zoomLevel, curveMode, barScaleMode, eventAt, eventBandH]);
-  const onMouseUp = reactExports.useCallback((e) => {
-    if (rangeSelectMode) return;
-    const d = drag.current;
-    drag.current = null;
-    setGrabbing(false);
-    if (!d || d.moved) return;
+  }, [bucketSegments, zoomLevel, curveMode, barScaleMode, eventAt, eventBandH]);
+  const handleTap = reactExports.useCallback((clientX, clientY) => {
     const canvas2 = canvasRef.current;
     if (!canvas2) return;
     const rect = canvas2.getBoundingClientRect();
-    const cx = e.clientX - rect.left;
+    const cx = clientX - rect.left;
     if (cx < YAXIS_W) return;
-    const hitEvent = eventAt(cx, e.clientY - rect.top, rect);
+    const hitEvent = eventAt(cx, clientY - rect.top, rect);
     if (hitEvent) {
       setEventsPanelOpen(true);
       setFocusedEventId(hitEvent.id);
       return;
     }
-    const [from2, to] = rangeRef.current;
-    const ts = from2 + (cx - YAXIS_W) / (rect.width - YAXIS_W) * (to - from2);
+    const ts = tsAtClientX(clientX);
     const level = zoomRef.current;
     const cd2 = new Date(ts);
     const bucketStart = level === "year" ? new Date(cd2.getFullYear(), 0, 1).getTime() : level === "month" ? new Date(cd2.getFullYear(), cd2.getMonth(), 1).getTime() : new Date(cd2.getFullYear(), cd2.getMonth(), cd2.getDate()).getTime();
@@ -8181,31 +8169,137 @@ function TimelineCanvas() {
       return;
     }
     if (level === "day") {
-      const c = new Date(ts);
-      const dayStart = new Date(c.getFullYear(), c.getMonth(), c.getDate()).getTime();
-      const dayEnd = new Date(c.getFullYear(), c.getMonth(), c.getDate() + 1).getTime();
+      const dayStart = new Date(cd2.getFullYear(), cd2.getMonth(), cd2.getDate()).getTime();
+      const dayEnd = new Date(cd2.getFullYear(), cd2.getMonth(), cd2.getDate() + 1).getTime();
       setSelectedPeriod([dayStart, dayEnd]);
       return;
     }
     const next = NEXT_LEVEL[level];
     if (next === "month") {
-      setYearRange(new Date(ts).getFullYear());
+      setYearRange(cd2.getFullYear());
       setZoomLevel("month");
       return;
     }
     if (next === "day") {
       setMonthRange(ts);
       setZoomLevel("day");
+    }
+  }, [eventAt, tsAtClientX, histogramBuckets, setSelectedPeriod, setYearRange, setMonthRange, setZoomLevel, setEventsPanelOpen, setFocusedEventId]);
+  const pinchZoom = reactExports.useCallback((direction, centerClientX) => {
+    const level = zoomRef.current;
+    if (direction === "out") {
+      if (level === "day") levelChangeRef.current("month");
+      else if (level === "month") levelChangeRef.current("year");
       return;
     }
-  }, [rangeSelectMode, setSelectedPeriod, setZoomLevel, setVisibleRange, setYearRange, setMonthRange, histogramBuckets, eventAt, setEventsPanelOpen, setFocusedEventId]);
-  const onMouseLeave = reactExports.useCallback(() => {
-    setHover(null);
-    if (!rangeSelectMode) {
+    const ts = tsAtClientX(centerClientX);
+    if (ts == null) return;
+    if (level === "year") {
+      setYearRange(new Date(ts).getFullYear());
+      setZoomLevel("month");
+    } else if (level === "month") {
+      setMonthRange(ts);
+      setZoomLevel("day");
+    }
+  }, [tsAtClientX, setYearRange, setMonthRange, setZoomLevel]);
+  const TAP_SLOP = 6;
+  const SWIPE_MIN = 50;
+  const PINCH_STEP = 1.35;
+  const pinchDistance = () => {
+    const [a, b] = [...pointers.current.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  const onPointerDown = reactExports.useCallback((e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2 && !rangeSelectMode) {
+      const d = drag.current;
+      if (d?.moved && zoomRef.current === "year") setVisibleRange([d.fromMs, d.toMs]);
       drag.current = null;
       setGrabbing(false);
+      setHover(null);
+      pinch.current = { startDist: pinchDistance(), fired: false };
+      gestureConsumed.current = true;
+      return;
     }
-  }, [rangeSelectMode]);
+    if (pointers.current.size > 1) return;
+    gestureConsumed.current = false;
+    if (rangeSelectMode) {
+      const ts = rangeSelectTs(e.clientX);
+      if (ts == null) return;
+      selAnchorRef.current = ts;
+      setDateRangeSelection([ts, ts]);
+    } else {
+      const [from2, to] = rangeRef.current;
+      drag.current = { startX: e.clientX, fromMs: from2, toMs: to, moved: false };
+    }
+  }, [rangeSelectMode, rangeSelectTs, setDateRangeSelection, setVisibleRange]);
+  const onPointerMove = reactExports.useCallback((e) => {
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (rangeSelectMode) {
+      setHover(null);
+      if (selAnchorRef.current === null || pointers.current.size > 1) return;
+      const ts = rangeSelectTs(e.clientX);
+      if (ts == null) return;
+      const anchor = selAnchorRef.current;
+      setDateRangeSelection([Math.min(anchor, ts), Math.max(anchor, ts)]);
+      return;
+    }
+    const p2 = pinch.current;
+    if (p2 && pointers.current.size === 2) {
+      if (p2.fired || p2.startDist <= 0) return;
+      const ratio = pinchDistance() / p2.startDist;
+      if (ratio >= PINCH_STEP || ratio <= 1 / PINCH_STEP) {
+        p2.fired = true;
+        const [a, b] = [...pointers.current.values()];
+        pinchZoom(ratio > 1 ? "in" : "out", (a.x + b.x) / 2);
+      }
+      return;
+    }
+    const d = drag.current;
+    if (d) {
+      const dx = e.clientX - d.startX;
+      if (Math.abs(dx) > TAP_SLOP) {
+        d.moved = true;
+        setGrabbing(true);
+      }
+      if (d.moved) {
+        setHover(null);
+        if (zoomRef.current === "year") {
+          const canvas2 = canvasRef.current;
+          if (!canvas2) return;
+          const shift2 = -(dx / canvas2.getBoundingClientRect().width) * (d.toMs - d.fromMs);
+          setVisibleRange([d.fromMs + shift2, d.toMs + shift2]);
+        }
+        return;
+      }
+    }
+    if (e.pointerType !== "touch") updateHover(e.clientX, e.clientY);
+  }, [rangeSelectMode, rangeSelectTs, setDateRangeSelection, setVisibleRange, pinchZoom, updateHover]);
+  const endPointer = reactExports.useCallback((e, cancelled) => {
+    if (!pointers.current.delete(e.pointerId)) return;
+    if (pointers.current.size < 2) pinch.current = null;
+    if (rangeSelectMode) return;
+    const d = drag.current;
+    drag.current = null;
+    setGrabbing(false);
+    if (cancelled || !d || gestureConsumed.current) return;
+    if (!d.moved) {
+      handleTap(e.clientX, e.clientY);
+      return;
+    }
+    const level = zoomRef.current;
+    const dx = e.clientX - d.startX;
+    if ((level === "month" || level === "day") && Math.abs(dx) >= SWIPE_MIN) {
+      stepPeriod(dx < 0 ? 1 : -1);
+    }
+  }, [rangeSelectMode, handleTap, stepPeriod]);
+  const onPointerUp = reactExports.useCallback((e) => endPointer(e, false), [endPointer]);
+  const onPointerCancel = reactExports.useCallback((e) => endPointer(e, true), [endPointer]);
+  const onPointerLeave = reactExports.useCallback((e) => {
+    if (pointers.current.size === 0 || e.pointerType !== "touch") setHover(null);
+  }, []);
   const handleLevelChange = reactExports.useCallback((level) => {
     const ext = extentRef.current;
     if (level === "year") {
@@ -8246,6 +8340,7 @@ function TimelineCanvas() {
     setVisibleRange([newFrom, newTo]);
     setZoomLevel(level);
   }, [setVisibleRange, setZoomLevel, setYearRange, setMonthRange, setSelectedPeriod]);
+  levelChangeRef.current = handleLevelChange;
   const panLeft = reactExports.useCallback(() => {
     if (zoomRef.current === "month") {
       const [from22, to2] = rangeRef.current;
@@ -8335,6 +8430,8 @@ function TimelineCanvas() {
       display: "flex",
       alignItems: "center",
       gap: 3,
+      flexWrap: "wrap",
+      rowGap: 4,
       padding: "5px 12px",
       borderBottom: "1px solid var(--border-light)",
       background: "var(--bg-muted)",
@@ -8497,12 +8594,15 @@ function TimelineCanvas() {
             display: "block",
             width: "100%",
             height: "100%",
-            cursor: rangeSelectMode ? "crosshair" : grabbing ? "grabbing" : "default"
+            cursor: rangeSelectMode ? "crosshair" : grabbing ? "grabbing" : "default",
+            // Gestures are ours: stop the browser panning/zooming the page instead
+            touchAction: "none"
           },
-          onMouseDown,
-          onMouseMove,
-          onMouseUp,
-          onMouseLeave
+          onPointerDown,
+          onPointerMove,
+          onPointerUp,
+          onPointerCancel,
+          onPointerLeave
         }
       ),
       hover && (hoverInfo || hoverEvent) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
@@ -8800,6 +8900,89 @@ function EventsPanel() {
     /* @__PURE__ */ jsxRuntimeExports.jsx("div", { ref: listRef, style: { flex: 1, overflowY: "auto" }, children: visibleEvents.length === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { padding: "18px 14px", fontSize: 12, color: "var(--text-4)", lineHeight: 1.6 }, children: events.length === 0 ? "No events yet. Add periods of your life — homes, jobs, school years — and they appear here and on the timeline." : `No events ${scopeLabel}.` }) : visibleEvents.map((e) => /* @__PURE__ */ jsxRuntimeExports.jsx("div", { "data-event-id": e.id, children: /* @__PURE__ */ jsxRuntimeExports.jsx(EventRow, { event: e, expanded: expandedIds.has(e.id), onToggle: () => toggle(e.id) }) }, e.id)) })
   ] });
 }
+const LONG_PRESS_MS = 500;
+const MOVE_SLOP_PX = 10;
+function usePress(onLongPress) {
+  const cb2 = reactExports.useRef(onLongPress);
+  cb2.current = onLongPress;
+  const st = reactExports.useRef({ type: "mouse", timer: 0, x: 0, y: 0, fired: false });
+  const clear = () => {
+    if (st.current.timer) {
+      window.clearTimeout(st.current.timer);
+      st.current.timer = 0;
+    }
+  };
+  const fire = (x2, y2) => {
+    clear();
+    st.current.fired = true;
+    swallowTapAftermath();
+    cb2.current?.({ clientX: x2, clientY: y2, preventDefault() {
+    }, stopPropagation() {
+    } });
+  };
+  reactExports.useEffect(() => clear, []);
+  const handlers2 = reactExports.useMemo(() => ({
+    onPointerDown(e) {
+      const s = st.current;
+      clear();
+      s.type = e.pointerType;
+      s.fired = false;
+      s.x = e.clientX;
+      s.y = e.clientY;
+      if (e.pointerType !== "mouse" && cb2.current) {
+        s.timer = window.setTimeout(() => fire(s.x, s.y), LONG_PRESS_MS);
+      }
+    },
+    onPointerMove(e) {
+      const s = st.current;
+      if (s.timer && Math.hypot(e.clientX - s.x, e.clientY - s.y) > MOVE_SLOP_PX) clear();
+    },
+    // pointercancel also covers the browser taking over the touch to scroll
+    onPointerUp: clear,
+    onPointerCancel: clear,
+    onContextMenuCapture(e) {
+      if (st.current.type === "mouse") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!st.current.fired && cb2.current) fire(e.clientX, e.clientY);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
+  const isTouch = reactExports.useCallback(() => st.current.type !== "mouse", []);
+  return { handlers: handlers2, isTouch };
+}
+const AFTERMATH_EVENTS = ["mousedown", "mouseup", "click", "dblclick"];
+function swallowTapAftermath() {
+  const block = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  let liftTimer = 0;
+  const done = () => {
+    window.clearTimeout(liftTimer);
+    for (const t2 of AFTERMATH_EVENTS) window.removeEventListener(t2, block, true);
+    window.removeEventListener("pointerdown", done, true);
+    window.removeEventListener("pointerup", onLift, true);
+    window.removeEventListener("pointercancel", onLift, true);
+  };
+  const onLift = () => {
+    liftTimer = window.setTimeout(done, 400);
+  };
+  for (const t2 of AFTERMATH_EVENTS) window.addEventListener(t2, block, true);
+  window.addEventListener("pointerdown", done, true);
+  window.addEventListener("pointerup", onLift, true);
+  window.addEventListener("pointercancel", onLift, true);
+}
+function mouseHover(onEnter, onLeave) {
+  return {
+    onPointerEnter: (e) => {
+      if (e.pointerType === "mouse") onEnter();
+    },
+    onPointerLeave: (e) => {
+      if (e.pointerType === "mouse") onLeave();
+    }
+  };
+}
 const MS_DAY$2 = 864e5;
 const MONTH_NAMES = [
   "January",
@@ -8833,16 +9016,16 @@ function textColor(count, effectiveMax, scale) {
   if (count === 0) return "var(--text-4)";
   return computeF(count, effectiveMax, scale) > 0.6 ? "var(--accent-fg)" : "var(--text-2)";
 }
-function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onMonthClick, cellSize = 22 }) {
+function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onDayPointerDown, onMonthClick, cellSize = 22, touch = false }) {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const startDOW = new Date(year, month, 1).getDay();
   const cells = [];
   for (let i = 0; i < startDOW; i++) cells.push(null);
   for (let d = 1; d <= daysInMonth; d++) cells.push(d);
-  const isExpanded = cellSize > 30;
-  const dayFont = isExpanded ? Math.round(cellSize * 0.22) : 9;
-  const dowFont = isExpanded ? Math.round(cellSize * 0.18) : 9;
-  const dowH = isExpanded ? Math.round(cellSize * 0.3) : 14;
+  const isExpanded = cellSize > 60;
+  const dayFont = isExpanded ? Math.round(cellSize * 0.22) : touch ? 12 : 9;
+  const dowFont = isExpanded ? Math.round(cellSize * 0.18) : touch ? 12 : 9;
+  const dowH = isExpanded ? Math.round(cellSize * 0.3) : touch ? 20 : 14;
   const gap = isExpanded ? Math.max(4, Math.round(cellSize * 0.06)) : 2;
   const radius = isExpanded ? Math.max(6, Math.round(cellSize * 0.08)) : 3;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { padding: "10px 12px", background: "var(--bg-surface)", borderRadius: 8, border: "1px solid var(--border-light)" }, children: [
@@ -8863,7 +9046,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
         title: onMonthClick ? `View ${MONTH_NAMES[month]} in full` : void 0,
         children: [
           MONTH_NAMES[month],
-          onMonthClick && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 9, color: "var(--text-4)" }, children: "↗" })
+          onMonthClick && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 9, color: "var(--text-4)" }, children: "↗" })
         ]
       }
     ),
@@ -8886,6 +9069,8 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
           {
             onClick: () => onDayClick(dayTs),
             onMouseDown: (e) => onDayMouseDown(dayTs, e),
+            onPointerDown: (e) => onDayPointerDown?.(dayTs, e),
+            "data-day-ts": dayTs,
             onMouseEnter: () => onDayMouseEnter(dayTs),
             title: rangeForDay ? `${key}: ${count} entr${count === 1 ? "y" : "ies"} · ${rangeForDay.title}` : count > 0 ? `${key}: ${count} entr${count === 1 ? "y" : "ies"}` : key,
             style: {
@@ -8929,6 +9114,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
 }
 function CalendarHeatmap() {
   const { selectedGroupId, refreshKey, setSelectedPeriod, groups, events, openEventModal, settings } = useStore();
+  const touch = !!settings?.touchMode;
   const [year, setYear] = reactExports.useState((/* @__PURE__ */ new Date()).getFullYear());
   const [countMap, setCM] = reactExports.useState(/* @__PURE__ */ new Map());
   const [dataMax, setMax] = reactExports.useState(0);
@@ -8961,25 +9147,85 @@ function CalendarHeatmap() {
       setTotal(total);
     });
   }, [year, selectedGroupId, refreshKey]);
-  reactExports.useEffect(() => {
-    const handleMouseUp = () => {
-      if (!isSelectingRef.current || selStartRef.current === null) return;
-      isSelectingRef.current = false;
-      const start = selStartRef.current;
-      const end = selEndRef.current ?? start;
-      const from2 = Math.min(start, end);
-      const to = Math.max(start, end);
-      if (to > from2) {
-        didSelectRef.current = true;
-        openEventModal(null, [from2, to + MS_DAY$2]);
-      }
-      selStartRef.current = null;
-      selEndRef.current = null;
-      setSelRange(null);
-    };
-    window.addEventListener("mouseup", handleMouseUp);
-    return () => window.removeEventListener("mouseup", handleMouseUp);
+  const finishSelection = reactExports.useCallback(() => {
+    if (!isSelectingRef.current || selStartRef.current === null) return;
+    isSelectingRef.current = false;
+    const start = selStartRef.current;
+    const end = selEndRef.current ?? start;
+    const from2 = Math.min(start, end);
+    const to = Math.max(start, end);
+    if (to > from2) {
+      didSelectRef.current = true;
+      openEventModal(null, [from2, to + MS_DAY$2]);
+    }
+    selStartRef.current = null;
+    selEndRef.current = null;
+    setSelRange(null);
   }, [openEventModal]);
+  reactExports.useEffect(() => {
+    window.addEventListener("mouseup", finishSelection);
+    return () => window.removeEventListener("mouseup", finishSelection);
+  }, [finishSelection]);
+  const handleDayPointerDown = reactExports.useCallback((ts, e) => {
+    if (e.pointerType !== "touch") return;
+    const x0 = e.clientX, y0 = e.clientY;
+    let started = false;
+    const stopWaiting = () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointermove", onEarlyMove);
+      window.removeEventListener("pointerup", onEarlyEnd);
+      window.removeEventListener("pointercancel", onEarlyEnd);
+    };
+    const onEarlyEnd = () => {
+      if (!started) stopWaiting();
+    };
+    const cleanup = () => {
+      stopWaiting();
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchEnd);
+    };
+    const onEarlyMove = (ev) => {
+      if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) stopWaiting();
+    };
+    const onTouchMove = (ev) => {
+      ev.preventDefault();
+      const touchPt = ev.touches[0];
+      const el2 = touchPt && document.elementFromPoint(touchPt.clientX, touchPt.clientY)?.closest("[data-day-ts]");
+      if (el2) handleDayMouseEnter(Number(el2.dataset.dayTs));
+    };
+    const onTouchEnd = () => {
+      cleanup();
+      swallowTapAftermath();
+      if (selEndRef.current === selStartRef.current) {
+        if (selStartRef.current !== null) {
+          didSelectRef.current = true;
+          openEventModal(null, [selStartRef.current, selStartRef.current + MS_DAY$2]);
+        }
+        isSelectingRef.current = false;
+        selStartRef.current = null;
+        selEndRef.current = null;
+        setSelRange(null);
+        return;
+      }
+      finishSelection();
+    };
+    const timer = setTimeout(() => {
+      started = true;
+      stopWaiting();
+      selStartRef.current = ts;
+      selEndRef.current = ts;
+      isSelectingRef.current = true;
+      didSelectRef.current = false;
+      setSelRange([ts, ts]);
+      window.addEventListener("touchmove", onTouchMove, { passive: false });
+      window.addEventListener("touchend", onTouchEnd);
+      window.addEventListener("touchcancel", onTouchEnd);
+    }, 450);
+    window.addEventListener("pointermove", onEarlyMove);
+    window.addEventListener("pointerup", onEarlyEnd);
+    window.addEventListener("pointercancel", onEarlyEnd);
+  }, [finishSelection, openEventModal]);
   const handleDayMouseDown = reactExports.useCallback((ts, e) => {
     e.preventDefault();
     selStartRef.current = ts;
@@ -9063,6 +9309,7 @@ function CalendarHeatmap() {
             onDayClick: handleDayClick,
             onDayMouseDown: handleDayMouseDown,
             onDayMouseEnter: handleDayMouseEnter,
+            onDayPointerDown: handleDayPointerDown,
             cellSize: 100
           }
         ) }) })
@@ -9090,20 +9337,20 @@ function CalendarHeatmap() {
         }
       ),
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 12, color: "var(--text-3)" }, children: totalYear > 0 ? `${totalYear} entr${totalYear === 1 ? "y" : "ies"} this year` : "No entries this year" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 12, color: "var(--text-4)" }, children: "· drag across days to create an event" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 12, color: "var(--text-4)" }, children: touch ? "· hold a day, then drag across days to create an event" : "· drag across days to create an event" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { flex: 1 } }),
       (yearEvents.length > 0 || dateRangeGroups.length > 0) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }, children: [
         yearEvents.map((ev) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 10, height: 10, borderRadius: 2, background: ev.color } }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 10, color: "var(--text-2)" }, children: ev.title })
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 10, color: "var(--text-2)" }, children: ev.title })
         ] }, `e${ev.id}`)),
         dateRangeGroups.map((g) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 10, height: 10, borderRadius: 2, background: g.color } }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 10, color: "var(--text-2)" }, children: g.name })
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 10, color: "var(--text-2)" }, children: g.name })
         ] }, g.name))
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 10, color: "var(--text-4)" }, children: "Less" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 10, color: "var(--text-4)" }, children: "Less" }),
         legendFs.map((f2, i) => /* @__PURE__ */ jsxRuntimeExports.jsx(
           "div",
           {
@@ -9111,12 +9358,14 @@ function CalendarHeatmap() {
           },
           i
         )),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 10, color: "var(--text-4)" }, children: "More" })
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 10, color: "var(--text-4)" }, children: "More" })
       ] })
     ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }, children: Array.from({ length: 12 }, (_, m2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
+    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { display: "grid", gridTemplateColumns: touch ? "repeat(auto-fill, minmax(300px, 1fr))" : "repeat(4, 1fr)", gap: touch ? 16 : 10 }, children: Array.from({ length: 12 }, (_, m2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
       MonthGrid,
       {
+        touch,
+        cellSize: touch ? 36 : void 0,
         year,
         month: m2,
         countMap,
@@ -9128,6 +9377,7 @@ function CalendarHeatmap() {
         onDayClick: handleDayClick,
         onDayMouseDown: handleDayMouseDown,
         onDayMouseEnter: handleDayMouseEnter,
+        onDayPointerDown: handleDayPointerDown,
         onMonthClick: () => setZoomedMonth(m2)
       },
       m2
@@ -341708,6 +341958,9 @@ function useEntryContextMenu(entries) {
     let ids;
     if (selectedIds2.has(entry.id)) {
       ids = [...selectedIds2];
+    } else if (useStore.getState().selectMode) {
+      ids = [...selectedIds2, entry.id];
+      setSelection(new Set(ids), entry.id);
     } else {
       ids = [entry.id];
       setSelection(/* @__PURE__ */ new Set([entry.id]), entry.id);
@@ -342003,19 +342256,17 @@ function useEntryContextMenu(entries) {
           "div",
           {
             ref: groupRowRef,
-            onMouseEnter: () => {
+            ...mouseHover(() => {
               setGroupSubOpen(true);
               setShelfSubOpen(null);
-            },
-            onMouseLeave: () => setGroupSubOpen(false),
+            }, () => setGroupSubOpen(false)),
             children: [
               /* @__PURE__ */ jsxRuntimeExports.jsx(MenuItem, { label: "Add to group", trailing: "›", onClick: () => setGroupSubOpen((o) => !o) }),
               groupSubOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(
                 "div",
                 {
                   ref: groupSubRef,
-                  onMouseEnter: () => setGroupSubOpen(true),
-                  onMouseLeave: () => setGroupSubOpen(false),
+                  ...mouseHover(() => setGroupSubOpen(true), () => setGroupSubOpen(false)),
                   style: {
                     position: "fixed",
                     zIndex: 102,
@@ -342049,11 +342300,10 @@ function useEntryContextMenu(entries) {
           "div",
           {
             ref: kind === "book" ? bookRowRef : recipeRowRef,
-            onMouseEnter: () => {
+            ...mouseHover(() => {
               setShelfSubOpen(kind);
               setGroupSubOpen(false);
-            },
-            onMouseLeave: () => setShelfSubOpen((open) => open === kind ? null : open),
+            }, () => setShelfSubOpen((open) => open === kind ? null : open)),
             children: [
               /* @__PURE__ */ jsxRuntimeExports.jsx(
                 MenuItem,
@@ -342067,8 +342317,7 @@ function useEntryContextMenu(entries) {
                 "div",
                 {
                   ref: shelfSubRef,
-                  onMouseEnter: () => setShelfSubOpen(kind),
-                  onMouseLeave: () => setShelfSubOpen((open) => open === kind ? null : open),
+                  ...mouseHover(() => setShelfSubOpen(kind), () => setShelfSubOpen((open) => open === kind ? null : open)),
                   style: {
                     position: "fixed",
                     zIndex: 102,
@@ -342431,8 +342680,12 @@ function MenuItem({ label, onClick, danger, trailing, swatch, sublabel }) {
         whiteSpace: "nowrap",
         userSelect: "none"
       },
-      onMouseEnter: (e) => e.currentTarget.style.background = "var(--bg-hover)",
-      onMouseLeave: (e) => e.currentTarget.style.background = "",
+      onPointerEnter: (e) => {
+        if (e.pointerType === "mouse") e.currentTarget.style.background = "var(--bg-hover)";
+      },
+      onPointerLeave: (e) => {
+        e.currentTarget.style.background = "";
+      },
       children: [
         swatch && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { width: 10, height: 10, borderRadius: 3, background: swatch, flexShrink: 0 } }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis" }, children: [
@@ -342540,6 +342793,26 @@ const Thumb = React$2.memo(function Thumb2({ entry, size }) {
       /* @__PURE__ */ jsxRuntimeExports.jsx(VolumeBadgeDot, { volumeId: entry.volume_id })
     ] });
   }
+  if (size < 48) {
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
+      position: "relative",
+      width: size,
+      height: size,
+      borderRadius: 6,
+      flexShrink: 0,
+      background: TYPE_COLORS$2[entry.type] ?? "#555",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      fontSize: size < 28 ? Math.round(size * 0.55) : Math.max(9, Math.round(size * 0.3)),
+      fontWeight: 700,
+      color: "#fff",
+      letterSpacing: 0.4
+    }, children: [
+      size < 28 ? (TYPE_LABELS$2[entry.type] ?? "?")[0] : TYPE_LABELS$2[entry.type] ?? "?",
+      /* @__PURE__ */ jsxRuntimeExports.jsx(VolumeBadgeDot, { volumeId: entry.volume_id })
+    ] });
+  }
   const badge = Math.round(size * 0.4);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
     position: "relative",
@@ -342568,15 +342841,71 @@ const Thumb = React$2.memo(function Thumb2({ entry, size }) {
     /* @__PURE__ */ jsxRuntimeExports.jsx(VolumeBadgeDot, { volumeId: entry.volume_id })
   ] });
 });
-const GridCell = React$2.memo(function GridCell2({ entry, selected, onSelect, onActivate, onContextMenu, size }) {
+function useItemPress({ entry, onSelect, onActivate, onContextMenu }) {
+  const { handlers: handlers2, isTouch } = usePress(onContextMenu ? (p2) => onContextMenu(p2, entry) : void 0);
+  const selectMode = useStore((s) => s.selectMode);
+  const toggleSelected = useStore((s) => s.toggleSelected);
+  return {
+    ...handlers2,
+    onClick: (e) => {
+      if (selectMode) {
+        toggleSelected(entry.id);
+        return;
+      }
+      onSelect(e, entry);
+      if (isTouch()) onActivate(entry);
+    },
+    onDoubleClick: () => {
+      if (!selectMode && !isTouch()) onActivate(entry);
+    },
+    onContextMenu: onContextMenu ? (e) => onContextMenu(e, entry) : void 0
+  };
+}
+function SelectModeToggle({ allIds }) {
+  const selectMode = useStore((s) => s.selectMode);
+  const setSelectMode = useStore((s) => s.setSelectMode);
+  const count = useStore((s) => s.selectedIds.size);
+  const setSelection = useStore((s) => s.setSelection);
+  if (!selectMode) {
+    return /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setSelectMode(true), title: "Select several items", style: selectBtn(false), children: "☑ Select" });
+  }
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 4 }, children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { fontSize: 12, color: "var(--text-2)", minWidth: 70 }, children: [
+      count,
+      " selected"
+    ] }),
+    allIds && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      "button",
+      {
+        onClick: async () => {
+          const ids = await allIds();
+          setSelection(new Set(ids), ids[ids.length - 1] ?? null);
+        },
+        style: selectBtn(false),
+        children: "All"
+      }
+    ),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setSelection(/* @__PURE__ */ new Set(), null), disabled: count === 0, style: selectBtn(false), children: "Clear" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setSelectMode(false), style: selectBtn(true), children: "Done" })
+  ] });
+}
+const selectBtn = (active) => ({
+  ...toolBtn(active),
+  height: 30,
+  padding: "0 12px",
+  fontSize: 13,
+  background: active ? "var(--accent)" : "none",
+  color: active ? "var(--accent-fg)" : "var(--text-2)"
+});
+const GridCell = React$2.memo(function GridCell2({ size, ...props }) {
+  const { entry, selected } = props;
+  const press = useItemPress(props);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(
     "div",
     {
       "data-entry-id": entry.id,
       "data-selected": selected ? "1" : "0",
-      onClick: (e) => onSelect(e, entry),
-      onDoubleClick: () => onActivate(entry),
-      onContextMenu: onContextMenu ? (e) => onContextMenu(e, entry) : void 0,
+      ...press,
       style: {
         display: "flex",
         flexDirection: "column",
@@ -342606,18 +342935,40 @@ const GridCell = React$2.memo(function GridCell2({ entry, selected, onSelect, on
     }
   );
 });
-const ListRow = React$2.memo(function ListRow2({ entry, selected, onSelect, onActivate, onContextMenu }) {
+const LIST_ICON = 34;
+const NO_EXTRA_COLUMNS = { group: false, tags: false, length: false };
+function listGridTemplate(c) {
+  return [
+    `${LIST_ICON}px`,
+    "minmax(160px, 1fr)",
+    c.group ? "150px" : "",
+    c.tags ? "minmax(120px, 200px)" : "",
+    "84px",
+    c.length ? "60px" : "",
+    "172px"
+  ].filter(Boolean).join(" ");
+}
+function formatDuration$1(s) {
+  if (s == null || !(s > 0)) return "";
+  const t2 = Math.round(s), h = Math.floor(t2 / 3600), m2 = Math.floor(t2 % 3600 / 60), sec = t2 % 60;
+  return h ? `${h}:${String(m2).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m2}:${String(sec).padStart(2, "0")}`;
+}
+const cellText = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 };
+const ListRow = React$2.memo(function ListRow2({ columns = NO_EXTRA_COLUMNS, group, ...props }) {
+  const { entry, selected } = props;
+  const press = useItemPress(props);
+  const fileName = entry.original_file_name && entry.original_file_name !== entry.title ? entry.original_file_name : null;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(
     "div",
     {
       "data-entry-id": entry.id,
       "data-selected": selected ? "1" : "0",
-      onClick: (e) => onSelect(e, entry),
-      onDoubleClick: () => onActivate(entry),
-      onContextMenu: onContextMenu ? (e) => onContextMenu(e, entry) : void 0,
+      ...press,
       style: {
         display: "grid",
-        gridTemplateColumns: "32px 1fr 90px 180px",
+        height: "100%",
+        boxSizing: "border-box",
+        gridTemplateColumns: listGridTemplate(columns),
         alignItems: "center",
         gap: 12,
         padding: "5px 14px",
@@ -342628,13 +342979,16 @@ const ListRow = React$2.memo(function ListRow2({ entry, selected, onSelect, onAc
         fontSize: 13
       },
       children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Thumb, { entry, size: 26 }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
-          color: "var(--text)",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap"
-        }, children: entry.title ?? entry.file_path ?? entry.type }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Thumb, { entry, size: LIST_ICON }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { ...cellText, color: "var(--text)" }, children: entry.title ?? entry.file_path ?? entry.type }),
+          fileName && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { ...cellText, fontSize: 11, color: "var(--text-4)" }, children: fileName })
+        ] }),
+        columns.group && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { "data-col": "group", style: { ...cellText, fontSize: 12, color: "var(--text-2)", display: "flex", alignItems: "center", gap: 6 }, children: [
+          group && /* @__PURE__ */ jsxRuntimeExports.jsx("i", { style: { width: 8, height: 8, borderRadius: 2, background: group.color, flexShrink: 0 } }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: cellText, children: group?.name ?? "" })
+        ] }),
+        columns.tags && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "data-col": "tags", title: entry.tag_names ?? void 0, style: { ...cellText, fontSize: 12, color: "var(--text-3)" }, children: entry.tag_names ?? "" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
           fontSize: 10,
           fontWeight: 700,
@@ -342646,6 +343000,7 @@ const ListRow = React$2.memo(function ListRow2({ entry, selected, onSelect, onAc
           padding: "2px 6px",
           justifySelf: "start"
         }, children: entry.type }),
+        columns.length && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "data-col": "length", style: { fontSize: 12, color: "var(--text-3)", fontVariantNumeric: "tabular-nums" }, children: formatDuration$1(entry.duration_seconds) }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { color: "var(--text-3)", fontSize: 12 }, children: new Date(entry.timestamp).toLocaleString("en-US", {
           month: "short",
           day: "numeric",
@@ -342694,7 +343049,7 @@ function monthYearLabel(ms) {
 }
 const ROW_GAP = 8;
 const H_PADDING$1 = 12;
-const LIST_ROW_HEIGHT = 38;
+const LIST_ROW_HEIGHT = 48;
 const HEADER_ROW_HEIGHT = 34;
 const OVERSCAN_PX$1 = 600;
 const PAGE_SIZE$1 = 300;
@@ -342745,8 +343100,11 @@ function FilesView() {
     selectedIds,
     setSelection,
     lastSelectedId,
-    groups
+    groups,
+    searchFilters,
+    setSearchFilters
   } = useStore();
+  const filters = searchFilters;
   const [viewMode, setViewMode] = reactExports.useState("medium");
   const [sortBy, setSortBy] = reactExports.useState("date");
   const [sortDir, setSortDir] = reactExports.useState("desc");
@@ -342780,17 +343138,17 @@ function FilesView() {
     inFlightRef.current = /* @__PURE__ */ new Set();
     bumpCacheVersion();
     const groupId = selectedGroupId ?? void 0;
-    window.api.entries.listAllCount({ groupId }).then((count) => {
+    window.api.entries.listAllCount({ groupId, filters }).then((count) => {
       if (epochRef.current === epoch) setTotal(count);
     });
     if (sortBy === "date") {
-      window.api.entries.monthBuckets({ groupId, sortDir }).then((buckets) => {
+      window.api.entries.monthBuckets({ groupId, filters, sortDir }).then((buckets) => {
         if (epochRef.current === epoch) setMonthBuckets(buckets);
       });
     } else {
       setMonthBuckets([]);
     }
-  }, [selectedGroupId, sortBy, sortDir]);
+  }, [selectedGroupId, filters, sortBy, sortDir]);
   reactExports.useEffect(() => {
     setTotal(0);
     setMonthBuckets([]);
@@ -342798,7 +343156,7 @@ function FilesView() {
     setScrollTop(0);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     reload();
-  }, [selectedGroupId, sortBy, sortDir]);
+  }, [selectedGroupId, filters, sortBy, sortDir]);
   const refreshMountedRef = reactExports.useRef(false);
   reactExports.useEffect(() => {
     if (!refreshMountedRef.current) {
@@ -342853,6 +343211,9 @@ function FilesView() {
     }
   }, [setSelection]);
   const onActivate = reactExports.useCallback((entry) => setActiveEntryId(entry.id), [setActiveEntryId]);
+  const selectAllIds = reactExports.useCallback(async () => {
+    return window.api.entries.listAllIds({ groupId: selectedGroupId ?? void 0, filters });
+  }, [selectedGroupId, filters]);
   const handleAssign = reactExports.useCallback(async (groupId) => {
     const ids = [...selectedIds];
     if (groupId === null) await window.api.groups.removeEntries(ids);
@@ -342900,6 +343261,34 @@ function FilesView() {
     return out;
   }, [rows]);
   const totalHeight = offsets[offsets.length - 1] ?? 0;
+  const headerRowIdx = reactExports.useMemo(() => rows.flatMap((r2, i) => r2.kind === "header" ? [i] : []), [rows]);
+  let stickyIdx = -1;
+  for (let lo = 0, hi2 = headerRowIdx.length - 1; lo <= hi2; ) {
+    const mid = lo + hi2 >> 1;
+    if (offsets[headerRowIdx[mid]] <= scrollTop) {
+      stickyIdx = mid;
+      lo = mid + 1;
+    } else hi2 = mid - 1;
+  }
+  const sticky = stickyIdx >= 0 && offsets[headerRowIdx[stickyIdx]] < scrollTop ? (() => {
+    const rowIdx = headerRowIdx[stickyIdx];
+    const next = headerRowIdx[stickyIdx + 1];
+    const push = next != null ? Math.min(0, offsets[next] - scrollTop - HEADER_ROW_HEIGHT) : 0;
+    return { row: rows[rowIdx], rowIdx, push };
+  })() : null;
+  const listColumns = reactExports.useMemo(() => ({
+    group: viewportWidth >= 820,
+    length: viewportWidth >= 820,
+    tags: viewportWidth >= 1020
+  }), [viewportWidth]);
+  const groupsById = reactExports.useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
+  const sortByColumn = (s) => {
+    if (s === sortBy) setSortDir((d) => d === "asc" ? "desc" : "asc");
+    else {
+      setSortBy(s);
+      setSortDir(s === "date" ? "desc" : "asc");
+    }
+  };
   const startIdx = rows.length ? findRowAt(offsets, Math.max(0, scrollTop - OVERSCAN_PX$1)) : 0;
   const endIdx = rows.length ? findRowAt(offsets, scrollTop + viewportHeight + OVERSCAN_PX$1) : -1;
   let minVisibleIndex = Infinity;
@@ -342922,7 +343311,7 @@ function FilesView() {
     for (let p2 = firstPage; p2 <= lastPage; p2++) {
       if (pageCacheRef.current.has(p2) || inFlightRef.current.has(p2)) continue;
       inFlightRef.current.add(p2);
-      window.api.entries.listAll({ groupId, sortBy, sortDir, limit: PAGE_SIZE$1, offset: p2 * PAGE_SIZE$1 }).then((page) => {
+      window.api.entries.listAll({ groupId, filters, sortBy, sortDir, limit: PAGE_SIZE$1, offset: p2 * PAGE_SIZE$1 }).then((page) => {
         inFlightRef.current.delete(p2);
         if (epochRef.current !== epoch) return;
         pageCacheRef.current.set(p2, page);
@@ -342930,11 +343319,14 @@ function FilesView() {
         bumpCacheVersion();
       });
     }
-  }, [total, minVisibleIndex, maxVisibleIndex, selectedGroupId, sortBy, sortDir, cacheVersion]);
+  }, [total, minVisibleIndex, maxVisibleIndex, selectedGroupId, filters, sortBy, sortDir, cacheVersion]);
   const renderEntry = (entry) => {
     const selected = selectedIds.has(entry.id);
     const common = { entry, selected, onSelect, onActivate, onContextMenu: onEntryContextMenu };
-    if (viewMode === "list") return /* @__PURE__ */ jsxRuntimeExports.jsx(ListRow, { ...common }, entry.id);
+    if (viewMode === "list") {
+      const g = entry.group_id != null ? groupsById.get(entry.group_id) : void 0;
+      return /* @__PURE__ */ jsxRuntimeExports.jsx(ListRow, { ...common, columns: listColumns, group: g ? { name: g.name, color: g.color } : null }, entry.id);
+    }
     return /* @__PURE__ */ jsxRuntimeExports.jsx(GridCell, { ...common, size: THUMB_SIZE[viewMode] }, entry.id);
   };
   const renderSlot = (globalIndex) => {
@@ -342943,6 +343335,59 @@ function FilesView() {
     if (entry) return renderEntry(entry);
     return viewMode === "list" ? /* @__PURE__ */ jsxRuntimeExports.jsx(ListSkeleton, {}, `sk-${globalIndex}`) : /* @__PURE__ */ jsxRuntimeExports.jsx(GridSkeleton, { size: THUMB_SIZE[viewMode] }, `sk-${globalIndex}`);
   };
+  const monthHeader = (row, style2, onClick, key) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+    "header",
+    {
+      onClick,
+      title: row.collapsed ? "Expand month" : "Collapse month",
+      style: {
+        height: row.height,
+        boxSizing: "border-box",
+        background: "var(--bg-surface)",
+        padding: "10px 14px 6px",
+        fontSize: 12,
+        fontWeight: 700,
+        color: "var(--text-2)",
+        letterSpacing: 0.4,
+        borderBottom: "1px solid var(--border-light)",
+        cursor: "pointer",
+        userSelect: "none",
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+        ...style2
+      },
+      children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
+          display: "inline-block",
+          fontSize: 10,
+          color: "var(--text-4)",
+          transform: row.collapsed ? "rotate(-90deg)" : "rotate(0deg)",
+          transition: "transform 0.12s ease"
+        }, children: "▾" }),
+        row.label,
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { color: "var(--text-4)", fontWeight: 400 }, children: row.count })
+      ]
+    },
+    key
+  );
+  const colTitle = (label, s, align = "start") => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+    "span",
+    {
+      onClick: s ? () => sortByColumn(s) : void 0,
+      title: s ? "Sort by " + label.toLowerCase() : void 0,
+      style: {
+        cursor: s ? "pointer" : "default",
+        justifySelf: align,
+        whiteSpace: "nowrap",
+        color: s === sortBy ? "var(--text)" : void 0
+      },
+      children: [
+        label,
+        s === sortBy ? sortDir === "asc" ? " ↑" : " ↓" : ""
+      ]
+    }
+  );
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", background: "var(--bg-surface)" }, children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
       display: "flex",
@@ -342989,17 +343434,51 @@ function FilesView() {
           children: sortDir === "desc" ? "↓" : "↑"
         }
       ),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 1, height: 18, background: "var(--border)", margin: "0 4px" } }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(SelectModeToggle, { allIds: selectAllIds }),
       selectedIds.size > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 1, height: 18, background: "var(--border)", margin: "0 4px" } }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(AssignDropdown, { selectedIds, groups, onAssign: handleAssign })
       ] }),
+      filters && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 1, height: 18, background: "var(--border)", margin: "0 4px" } }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          fontSize: 12,
+          padding: "2px 4px 2px 8px",
+          borderRadius: 10,
+          background: "var(--bg-selected)",
+          color: "var(--text-2)"
+        }, children: [
+          "Filtered",
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "button",
+            {
+              onClick: () => setSearchFilters(null),
+              title: "Clear search filters",
+              style: {
+                background: "none",
+                border: "none",
+                cursor: "pointer",
+                color: "var(--text-3)",
+                fontSize: 13,
+                lineHeight: 1,
+                padding: "0 4px"
+              },
+              children: "✕"
+            }
+          )
+        ] })
+      ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { marginLeft: "auto", fontSize: 12, color: "var(--text-3)" }, children: [
         total,
         " ",
-        total === 1 ? "item" : "items"
+        filters ? total === 1 ? "match" : "matches" : total === 1 ? "item" : "items"
       ] })
     ] }),
-    recentTotal > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { borderBottom: "1px solid var(--border-light)", background: "var(--bg-surface)", flexShrink: 0 }, children: [
+    recentTotal > 0 && !filters && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { borderBottom: "1px solid var(--border-light)", background: "var(--bg-surface)", flexShrink: 0 }, children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs(
         "header",
         {
@@ -343042,70 +343521,78 @@ function FilesView() {
         }
       ) }, entry.id)) })
     ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { ref: scrollRef, onScroll, style: { flex: 1, overflowY: "auto", minHeight: 0, position: "relative" }, children: total === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
-      height: "100%",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      color: "var(--text-4)",
-      fontSize: 13
-    }, children: "No entries" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "relative", height: totalHeight }, children: rows.slice(startIdx, endIdx + 1).map((row, i) => {
-      const index = startIdx + i;
-      const top = offsets[index];
-      if (row.kind === "header") {
-        return /* @__PURE__ */ jsxRuntimeExports.jsxs(
-          "header",
-          {
-            onClick: () => toggleBucket(row.bucketStart),
-            title: row.collapsed ? "Expand month" : "Collapse month",
-            style: {
-              position: "absolute",
-              top,
-              left: 0,
-              right: 0,
-              height: row.height,
-              background: "var(--bg-surface)",
-              padding: "10px 14px 6px",
-              fontSize: 12,
-              fontWeight: 700,
-              color: "var(--text-2)",
-              letterSpacing: 0.4,
-              borderBottom: "1px solid var(--border-light)",
-              cursor: "pointer",
-              userSelect: "none",
-              display: "flex",
-              alignItems: "center",
-              gap: 6
-            },
-            children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
-                display: "inline-block",
-                fontSize: 10,
-                color: "var(--text-4)",
-                transform: row.collapsed ? "rotate(-90deg)" : "rotate(0deg)",
-                transition: "transform 0.12s ease"
-              }, children: "▾" }),
-              row.label,
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { color: "var(--text-4)", fontWeight: 400 }, children: row.count })
-            ]
-          },
-          `h-${index}`
-        );
+    viewMode === "list" && total > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+      "div",
+      {
+        "data-list-columns": true,
+        style: {
+          display: "grid",
+          gridTemplateColumns: listGridTemplate(listColumns),
+          gap: 12,
+          padding: "6px 14px 6px 17px",
+          flexShrink: 0,
+          borderBottom: "1px solid var(--border-light)",
+          background: "var(--bg-muted)",
+          fontSize: 11,
+          fontWeight: 700,
+          letterSpacing: 0.5,
+          textTransform: "uppercase",
+          color: "var(--text-4)",
+          overflow: "hidden",
+          scrollbarGutter: "stable"
+        },
+        children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", {}),
+          colTitle("Title", "title"),
+          listColumns.group && colTitle("Group"),
+          listColumns.tags && colTitle("Tags", "tag"),
+          colTitle("Type", "type"),
+          listColumns.length && colTitle("Length"),
+          colTitle("Date", "date")
+        ]
       }
-      if (viewMode === "list") {
-        return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "absolute", top, left: 0, right: 0, height: row.height }, children: renderSlot(row.startIndex) }, `r-${index}`);
-      }
-      return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
+    ),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { ref: scrollRef, onScroll, style: { flex: 1, overflowY: "auto", minHeight: 0, position: "relative", scrollbarGutter: "stable" }, children: [
+      sticky && // Zero-height sticky anchor: the header overlays the rows without
+      // taking space in the list, so row offsets stay as computed.
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "sticky", top: 0, height: 0, zIndex: 3 }, children: monthHeader(sticky.row, {
         position: "absolute",
-        top,
         left: 0,
         right: 0,
-        height: row.height,
+        top: sticky.push,
+        boxShadow: "0 1px 4px rgba(0,0,0,0.06)"
+      }, () => {
+        toggleBucket(sticky.row.bucketStart);
+        if (scrollRef.current) scrollRef.current.scrollTop = offsets[sticky.rowIdx];
+      }, "sticky") }),
+      total === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
+        height: "100%",
         display: "flex",
-        gap: ROW_GAP,
-        padding: `0 ${H_PADDING$1}px`
-      }, children: Array.from({ length: row.count }, (_, j) => renderSlot(row.startIndex + j)) }, `r-${index}`);
-    }) }) }),
+        alignItems: "center",
+        justifyContent: "center",
+        color: "var(--text-4)",
+        fontSize: 13
+      }, children: filters ? "No matches" : "No entries" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "relative", height: totalHeight }, children: rows.slice(startIdx, endIdx + 1).map((row, i) => {
+        const index = startIdx + i;
+        const top = offsets[index];
+        if (row.kind === "header") {
+          return monthHeader(row, { position: "absolute", top, left: 0, right: 0 }, () => toggleBucket(row.bucketStart), `h-${index}`);
+        }
+        if (viewMode === "list") {
+          return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "absolute", top, left: 0, right: 0, height: row.height }, children: renderSlot(row.startIndex) }, `r-${index}`);
+        }
+        return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
+          position: "absolute",
+          top,
+          left: 0,
+          right: 0,
+          height: row.height,
+          display: "flex",
+          gap: ROW_GAP,
+          padding: `0 ${H_PADDING$1}px`
+        }, children: Array.from({ length: row.count }, (_, j) => renderSlot(row.startIndex + j)) }, `r-${index}`);
+      }) })
+    ] }),
     contextMenuUI
   ] });
 }
@@ -343176,6 +343663,15 @@ function PeopleView() {
   const [filter, setFilter] = reactExports.useState("all");
   const [search, setSearch] = reactExports.useState("");
   const [selectedId, setSelectedId] = reactExports.useState(null);
+  const focusPersonId = useStore((s) => s.focusPersonId);
+  const clearFocusPerson = useStore((s) => s.clearFocusPerson);
+  reactExports.useEffect(() => {
+    if (focusPersonId == null) return;
+    setFilter("all");
+    setSearch("");
+    setSelectedId(focusPersonId);
+    clearFocusPerson();
+  }, [focusPersonId, clearFocusPerson]);
   const [draft, setDraft] = reactExports.useState(null);
   const [entries, setEntries] = reactExports.useState([]);
   const refreshPeople = reactExports.useCallback(() => window.api.people.list().then(setPeople), [setPeople]);
@@ -343912,6 +344408,7 @@ ${n2} item${n2 === 1 ? "" : "s"} become${n2 === 1 ? "s" : ""} uncategorized; the
           " item",
           visible.length === 1 ? "" : "s"
         ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(SelectModeToggle, { allIds: () => visibleRef.current.map((e) => e.id) }),
         selectedIds.size > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }, children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { fontSize: 12, color: "var(--text-3)" }, children: [
             selectedIds.size,
@@ -344760,6 +345257,7 @@ function FileBrowser() {
           children: "← Back"
         }
       ),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(SelectModeToggle, { allIds: () => entriesRef.current.map((e) => e.id) }),
       selectedIds.size > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx(AssignDropdown, { selectedIds, groups, onAssign: handleAssign }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { marginLeft: "auto", display: "flex", gap: 2 }, children: ["list", "small", "medium", "large"].map((m2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
         "button",
@@ -363748,6 +364246,221 @@ const StarterKit = Extension.create({
     return extensions;
   }
 });
+const TYPE_ICON = {
+  photo: "🖼",
+  video: "🎞",
+  audio: "🎵",
+  document: "📄",
+  journal: "📓"
+};
+const EntryRef = Node2.create({
+  name: "entryRef",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addOptions() {
+    return { onTrigger: null };
+  },
+  addAttributes() {
+    return {
+      id: { default: null, parseHTML: (el2) => Number(el2.getAttribute("data-entry-ref")) || null },
+      title: { default: "", parseHTML: (el2) => el2.getAttribute("data-title") ?? "" },
+      type: { default: "document", parseHTML: (el2) => el2.getAttribute("data-type") ?? "document" }
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-entry-ref]" }];
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const { id: id2, title, type: type2 } = node.attrs;
+    return ["span", mergeAttributes(HTMLAttributes, {
+      "data-entry-ref": String(id2),
+      "data-title": title,
+      "data-type": type2,
+      class: "entry-ref",
+      title: `Open ${title}`
+    }), `${TYPE_ICON[type2] ?? "📎"} ${title}`];
+  },
+  renderText({ node }) {
+    return `[${node.attrs.title}]`;
+  },
+  // "[[" opens the file picker; the brackets are removed.
+  addInputRules() {
+    const onTrigger = this.options.onTrigger;
+    if (!onTrigger) return [];
+    return [new InputRule({
+      find: /\[\[$/,
+      handler: ({ range, chain }) => {
+        chain().deleteRange(range).run();
+        setTimeout(onTrigger, 0);
+      }
+    })];
+  }
+});
+function entryRefIds(doc2) {
+  const out = /* @__PURE__ */ new Set();
+  const walk = (n2) => {
+    if (!n2 || typeof n2 !== "object") return;
+    if (n2.type === "entryRef" && Number.isInteger(n2.attrs?.id)) out.add(n2.attrs.id);
+    if (Array.isArray(n2.content)) n2.content.forEach(walk);
+  };
+  walk(doc2);
+  return [...out];
+}
+const peopleHighlightKey = new PluginKey("peopleHighlight");
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function nameIndex(people) {
+  const map2 = /* @__PURE__ */ new Map();
+  const firstCount = /* @__PURE__ */ new Map();
+  for (const p2 of people) {
+    const first2 = p2.name.trim().split(/\s+/)[0]?.toLowerCase();
+    if (first2) firstCount.set(first2, (firstCount.get(first2) ?? 0) + 1);
+  }
+  for (const p2 of people) {
+    const full = p2.name.trim().replace(/\s+/g, " ");
+    if (full.length >= 2) map2.set(full.toLowerCase(), p2);
+  }
+  for (const p2 of people) {
+    const first2 = p2.name.trim().split(/\s+/)[0];
+    if (first2 && first2.length >= 3 && firstCount.get(first2.toLowerCase()) === 1 && !map2.has(first2.toLowerCase())) map2.set(first2.toLowerCase(), p2);
+  }
+  return map2;
+}
+function buildDecorations(doc2, people) {
+  const index = nameIndex(people);
+  if (index.size === 0) return DecorationSet.empty;
+  const names = [...index.keys()].sort((a, b) => b.length - a.length).map((n2) => escapeRe(n2).replace(/ /g, "\\s+"));
+  const re2 = new RegExp(`(?<![\\p{L}\\p{N}])(${names.join("|")})(?![\\p{L}\\p{N}])`, "giu");
+  const decos = [];
+  doc2.descendants((node, pos) => {
+    if (!node.isText || !node.text) return;
+    for (const m2 of node.text.matchAll(re2)) {
+      const person = index.get(m2[1].toLowerCase().replace(/\s+/g, " "));
+      if (!person || m2.index == null) continue;
+      decos.push(Decoration.inline(pos + m2.index, pos + m2.index + m2[0].length, {
+        class: "person-mention",
+        "data-person-id": String(person.id),
+        style: `--person-color: ${person.color}`,
+        title: person.name
+      }));
+    }
+  });
+  return DecorationSet.create(doc2, decos);
+}
+const PeopleHighlight = Extension.create({
+  name: "peopleHighlight",
+  addOptions() {
+    return { getPeople: () => [] };
+  },
+  addProseMirrorPlugins() {
+    const getPeople = () => this.options.getPeople();
+    return [new Plugin({
+      key: peopleHighlightKey,
+      state: {
+        init: (_, { doc: doc2 }) => buildDecorations(doc2, getPeople()),
+        apply: (tr, old) => tr.docChanged || tr.getMeta(peopleHighlightKey) ? buildDecorations(tr.doc, getPeople()) : old
+      },
+      props: { decorations(state) {
+        return peopleHighlightKey.getState(state);
+      } }
+    })];
+  }
+});
+function refreshPeopleHighlight(editor) {
+  if (!editor?.view) return;
+  editor.view.dispatch(editor.state.tr.setMeta(peopleHighlightKey, true));
+}
+const missingRefsKey = new PluginKey("missingRefs");
+function missingDecorations(doc2, missing) {
+  if (missing.size === 0) return DecorationSet.empty;
+  const decos = [];
+  doc2.descendants((node, pos) => {
+    if (node.type.name === "entryRef" && missing.has(node.attrs.id)) {
+      decos.push(Decoration.node(pos, pos + node.nodeSize, {
+        class: "entry-ref-missing",
+        title: "This file is no longer in the library"
+      }));
+    }
+  });
+  return DecorationSet.create(doc2, decos);
+}
+const MissingRefs = Extension.create({
+  name: "missingRefs",
+  addOptions() {
+    return { getMissing: () => /* @__PURE__ */ new Set() };
+  },
+  addProseMirrorPlugins() {
+    const getMissing = () => this.options.getMissing();
+    return [new Plugin({
+      key: missingRefsKey,
+      state: {
+        init: (_, { doc: doc2 }) => missingDecorations(doc2, getMissing()),
+        apply: (tr, old) => tr.docChanged || tr.getMeta(missingRefsKey) ? missingDecorations(tr.doc, getMissing()) : old
+      },
+      props: { decorations(state) {
+        return missingRefsKey.getState(state);
+      } }
+    })];
+  }
+});
+function refreshMissingRefs(editor) {
+  if (!editor?.view) return;
+  editor.view.dispatch(editor.state.tr.setMeta(missingRefsKey, true));
+}
+function useMissingRefs(editor, missingRef, contentKey) {
+  const refreshKey = useStore((s) => s.refreshKey);
+  reactExports.useEffect(() => {
+    if (!editor) return;
+    let lastKey = null;
+    let cancelled = false;
+    const check = () => {
+      const ids = entryRefIds(editor.getJSON());
+      const key = ids.join(",");
+      if (key === lastKey) return;
+      lastKey = key;
+      if (ids.length === 0) {
+        if (missingRef.current.size) {
+          missingRef.current = /* @__PURE__ */ new Set();
+          refreshMissingRefs(editor);
+        }
+        return;
+      }
+      window.api.entries.existingIds(ids).then((found2) => {
+        if (cancelled) return;
+        const have = new Set(found2);
+        missingRef.current = new Set(ids.filter((id2) => !have.has(id2)));
+        refreshMissingRefs(editor);
+      }).catch(() => {
+      });
+    };
+    const t2 = setTimeout(check, 0);
+    editor.on("update", check);
+    return () => {
+      cancelled = true;
+      clearTimeout(t2);
+      editor.off("update", check);
+    };
+  }, [editor, refreshKey, contentKey, missingRef]);
+}
+function usePeopleNames() {
+  const refreshKey = useStore((s) => s.refreshKey);
+  const peopleRef = reactExports.useRef([]);
+  const [version2, setVersion] = reactExports.useState(0);
+  reactExports.useEffect(() => {
+    let cancelled = false;
+    window.api.people.list().then((list) => {
+      if (cancelled) return;
+      peopleRef.current = list.map((p2) => ({ id: p2.id, name: p2.name, color: p2.color }));
+      setVersion((v2) => v2 + 1);
+    }).catch(() => {
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+  return { peopleRef, version: version2 };
+}
 const PAGE_LIMIT = 60;
 function ReferencePickerModal({ excludeIds, onAdd, onClose }) {
   const [query, setQuery] = reactExports.useState("");
@@ -364009,8 +364722,12 @@ function TypeBadge({ type: type2 }) {
   }, children: type2 });
 }
 function RichTextView({ json }) {
+  const { peopleRef, version: version2 } = usePeopleNames();
+  const setActiveEntryId = useStore((s) => s.setActiveEntryId);
+  const missingRef = reactExports.useRef(/* @__PURE__ */ new Set());
+  const openPerson = useStore((s) => s.openPerson);
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [StarterKit, EntryRef, PeopleHighlight.configure({ getPeople: () => peopleRef.current }), MissingRefs.configure({ getMissing: () => missingRef.current })],
     editable: false,
     content: (() => {
       try {
@@ -364028,7 +364745,22 @@ function RichTextView({ json }) {
       editor.commands.setContent(json);
     }
   }, [editor, json]);
-  return /* @__PURE__ */ jsxRuntimeExports.jsx(EditorContent, { editor });
+  reactExports.useEffect(() => {
+    refreshPeopleHighlight(editor);
+  }, [editor, version2]);
+  useMissingRefs(editor, missingRef, json);
+  const onClick = (e) => {
+    const target = e.target;
+    const ref = target.closest("[data-entry-ref]");
+    if (ref) {
+      const id2 = Number(ref.dataset.entryRef);
+      if (id2 && !missingRef.current.has(id2)) setActiveEntryId(id2);
+      return;
+    }
+    const person = target.closest("[data-person-id]");
+    if (person) openPerson(Number(person.dataset.personId));
+  };
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "journal-view", onClick, children: /* @__PURE__ */ jsxRuntimeExports.jsx(EditorContent, { editor }) });
 }
 function TypeIconBlock({ type: type2 }) {
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
@@ -364777,6 +365509,7 @@ function GroupNode(props) {
   } = props;
   const [hovered, setHovered] = reactExports.useState(false);
   const { group, children } = node;
+  const press = usePress((p2) => onContextMenu(group, p2));
   const isExpanded = expanded.has(group.id);
   const isSelected = selectedGroupId === group.id;
   const isRenaming = rename?.id === group.id;
@@ -364785,8 +365518,8 @@ function GroupNode(props) {
     /* @__PURE__ */ jsxRuntimeExports.jsxs(
       "div",
       {
-        onMouseEnter: () => setHovered(true),
-        onMouseLeave: () => setHovered(false),
+        ...press.handlers,
+        ...mouseHover(() => setHovered(true), () => setHovered(false)),
         onClick: () => {
           if (!isRenaming) onSelect(isSelected ? null : group.id);
         },
@@ -365535,13 +366268,39 @@ function JournalModal() {
   const [saving, setSaving] = reactExports.useState(false);
   const [referencedEntries, setReferencedEntries] = reactExports.useState([]);
   const [pickerOpen, setPickerOpen] = reactExports.useState(false);
+  const [pickerMode, setPickerMode] = reactExports.useState("list");
+  const openInsertPicker = reactExports.useCallback(() => {
+    setPickerMode("insert");
+    setPickerOpen(true);
+  }, []);
+  const openInsertRef = reactExports.useRef(openInsertPicker);
+  openInsertRef.current = openInsertPicker;
+  const { peopleRef, version: peopleVersion } = usePeopleNames();
   const [confirmDiscardOpen, setConfirmDiscardOpen] = reactExports.useState(false);
   const isEdit = !!journalEditEntry;
   const initialSnapshotRef = reactExports.useRef(null);
+  const missingRef = reactExports.useRef(/* @__PURE__ */ new Set());
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [
+      StarterKit,
+      EntryRef.configure({ onTrigger: () => openInsertRef.current() }),
+      PeopleHighlight.configure({ getPeople: () => peopleRef.current }),
+      MissingRefs.configure({ getMissing: () => missingRef.current })
+    ],
     content: ""
   });
+  reactExports.useEffect(() => {
+    refreshPeopleHighlight(editor);
+  }, [editor, peopleVersion]);
+  useMissingRefs(editor, missingRef, journalModalOpen ? journalEditEntry?.id ?? "new" : null);
+  reactExports.useEffect(() => {
+    if (journalModalOpen) return;
+    initialSnapshotRef.current = null;
+    setTitle("");
+    setGroupId(null);
+    setReferencedEntries([]);
+    setConfirmDiscardOpen(false);
+  }, [journalModalOpen]);
   reactExports.useEffect(() => {
     if (!journalModalOpen || !editor) return;
     const e = journalEditEntry;
@@ -365603,7 +366362,8 @@ function JournalModal() {
           group_id: groupId
         });
       }
-      await window.api.entries.setReferences(entryId, referencedEntries.map((e) => e.id));
+      const refIds = [.../* @__PURE__ */ new Set([...referencedEntries.map((e) => e.id), ...entryRefIds(editor.getJSON())])];
+      await window.api.entries.setReferences(entryId, refIds);
       bumpRefreshKey();
       closeJournalModal();
     } finally {
@@ -365818,6 +366578,8 @@ function JournalModal() {
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { width: 1, background: "var(--border)", margin: "2px 4px", alignSelf: "stretch" } }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: editor.isActive("blockquote"), onPress: () => editor.chain().focus().toggleBlockquote().run(), title: "Blockquote", children: '"' }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: editor.isActive("code"), onPress: () => editor.chain().focus().toggleCode().run(), title: "Inline code", children: "`" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { width: 1, background: "var(--border)", margin: "2px 4px", alignSelf: "stretch" } }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: false, onPress: openInsertPicker, title: "Insert a file into the text (or type [[)", children: "📎 File" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { flex: 1 } }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: false, onPress: () => editor.chain().focus().undo().run(), title: "Undo", children: "↩" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: false, onPress: () => editor.chain().focus().redo().run(), title: "Redo", children: "↪" })
@@ -365881,10 +366643,22 @@ function JournalModal() {
           {
             excludeIds: /* @__PURE__ */ new Set([
               ...journalEditEntry ? [journalEditEntry.id] : [],
-              ...referencedEntries.map((e) => e.id)
+              ...pickerMode === "list" ? referencedEntries.map((e) => e.id) : []
             ]),
-            onAdd: (added) => setReferencedEntries((prev) => [...prev, ...added]),
-            onClose: () => setPickerOpen(false)
+            onAdd: (added) => {
+              setReferencedEntries((prev) => [...prev, ...added.filter((a) => !prev.some((p2) => p2.id === a.id))]);
+              if (pickerMode === "insert" && editor) {
+                const chips = added.flatMap((e) => [
+                  { type: "entryRef", attrs: { id: e.id, title: e.title ?? e.original_file_name ?? e.type, type: e.type } },
+                  { type: "text", text: " " }
+                ]);
+                editor.chain().focus().insertContent(chips).run();
+              }
+            },
+            onClose: () => {
+              setPickerOpen(false);
+              setPickerMode("list");
+            }
           }
         ),
         confirmDiscardOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -365998,10 +366772,15 @@ const TYPE_LABELS$1 = {
   journal: "JNL"
 };
 function ResultCard({ entry, onOpen }) {
-  const { selectedIds, setSelection } = useStore();
+  const { selectedIds, setSelection, selectMode, toggleSelected } = useStore();
   const isSelected = selectedIds.has(entry.id);
   const thumbSrc = entry.thumbnail_small ? `timeline:///${entry.thumbnail_small}` : null;
+  const { handlers: handlers2, isTouch } = usePress();
   const handleClick2 = reactExports.useCallback((e) => {
+    if (selectMode) {
+      toggleSelected(entry.id);
+      return;
+    }
     if (e.metaKey || e.ctrlKey) {
       const next = new Set(selectedIds);
       if (next.has(entry.id)) next.delete(entry.id);
@@ -366010,12 +366789,16 @@ function ResultCard({ entry, onOpen }) {
     } else {
       setSelection(/* @__PURE__ */ new Set([entry.id]), entry.id);
     }
-  }, [entry.id, selectedIds, setSelection]);
+    if (isTouch()) onOpen(entry.id);
+  }, [entry.id, selectedIds, setSelection, isTouch, onOpen, selectMode, toggleSelected]);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(
     "div",
     {
+      ...handlers2,
       onClick: handleClick2,
-      onDoubleClick: () => onOpen(entry.id),
+      onDoubleClick: () => {
+        if (!selectMode && !isTouch()) onOpen(entry.id);
+      },
       style: {
         width: 140,
         borderRadius: 8,
@@ -366065,7 +366848,7 @@ function ResultCard({ entry, onOpen }) {
   );
 }
 function SearchResults() {
-  const { searchFilters, setSearchFilters, setActiveEntryId } = useStore();
+  const { searchFilters, setSearchFilters, setActiveEntryId, activeView } = useStore();
   const scrollRef = reactExports.useRef(null);
   const [scrollLeft, setScrollLeft] = reactExports.useState(0);
   const [viewportWidth, setViewportWidth] = reactExports.useState(0);
@@ -366114,7 +366897,7 @@ function SearchResults() {
       });
     }
   }, [searchFilters, startIdx, endIdx, total]);
-  if (searchFilters === null) return null;
+  if (searchFilters === null || activeView === "files") return null;
   const totalWidth = total > 0 ? total * step - CARD_GAP + H_PADDING * 2 : 0;
   const visible = [];
   for (let i = startIdx; i <= endIdx; i++) {
@@ -366199,7 +366982,7 @@ function fromDateInput(v2) {
   return Number.isFinite(t2) ? t2 : null;
 }
 function SearchBar() {
-  const { tags, setTags, setSearchFilters } = useStore();
+  const { tags, setTags, searchFilters, setSearchFilters } = useStore();
   const [text, setText] = reactExports.useState("");
   const [open, setOpen] = reactExports.useState(false);
   const [types, setTypes] = reactExports.useState(/* @__PURE__ */ new Set());
@@ -366212,6 +366995,15 @@ function SearchBar() {
   reactExports.useEffect(() => {
     window.api.tags.list().then(setTags);
   }, [setTags]);
+  reactExports.useEffect(() => {
+    if (searchFilters !== null) return;
+    setText("");
+    setTypes(/* @__PURE__ */ new Set());
+    setFromDate("");
+    setToDate("");
+    setFileName("");
+    setSelectedTagIds(/* @__PURE__ */ new Set());
+  }, [searchFilters]);
   reactExports.useEffect(() => {
     if (!open) return;
     const onDoc = (e) => {
@@ -366920,6 +367712,11 @@ function SettingsView() {
     await window.api.settings.set({ theme });
     setSettings(next);
   }
+  async function setDisplay(patch) {
+    if (patch.touchMode && (settings.uiScale ?? 1) === 1 && patch.uiScale == null) patch = { ...patch, uiScale: 1.25 };
+    await window.api.settings.set(patch);
+    setSettings({ ...settings, ...patch });
+  }
   async function pickLibraryPath() {
     const chosen = await window.api.settings.pickFolder();
     if (!chosen || chosen === settings.libraryPath) return;
@@ -367276,6 +368073,56 @@ function SettingsView() {
           t2.name
         );
       }) })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: section, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: sectionLabel, children: "Touch & display" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: card, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { style: { ...row, cursor: "pointer" }, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "input",
+            {
+              type: "checkbox",
+              checked: !!settings.touchMode,
+              onChange: (e) => setDisplay({ touchMode: e.target.checked })
+            }
+          ),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { flex: 1 }, children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontWeight: 600, color: "var(--text)" }, children: "Touch mode" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "block", fontSize: 12, color: "var(--text-3)", marginTop: 2 }, children: [
+              "Finger-sized buttons and calendar days, for touchscreens and kiosks.",
+              !settings.touchMode && typeof navigator !== "undefined" && navigator.maxTouchPoints > 0 && " This screen supports touch."
+            ] })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { ...row, borderBottom: "none", flexWrap: "wrap" }, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { flex: 1, minWidth: 140, color: "var(--text)" }, children: "Interface size" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "group", "aria-label": "Interface size", style: { display: "flex", gap: 6 }, children: [1, 1.25, 1.5, 1.75].map((s) => {
+            const active = Math.abs((settings.uiScale ?? 1) - s) < 0.01;
+            return /* @__PURE__ */ jsxRuntimeExports.jsxs(
+              "button",
+              {
+                "aria-pressed": active,
+                onClick: () => setDisplay({ uiScale: s }),
+                style: {
+                  padding: "6px 12px",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  fontSize: 13,
+                  border: active ? "2px solid var(--accent)" : "1px solid var(--border)",
+                  background: active ? "var(--bg-subtle)" : "transparent",
+                  color: "var(--text)",
+                  fontWeight: active ? 700 : 400
+                },
+                children: [
+                  Math.round(s * 100),
+                  "%"
+                ]
+              },
+              s
+            );
+          }) })
+        ] })
+      ] })
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: section, children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: sectionLabel, children: "Library location" }),
@@ -370237,6 +371084,14 @@ browser.toDataURL = renderCanvas.bind(null, CanvasRenderer.renderToDataURL);
 browser.toString = renderCanvas.bind(null, function(data, _, opts) {
   return SvgRenderer.render(data, opts);
 });
+const plural = (n2, word) => `${n2} ${word}${n2 === 1 ? "" : "s"}`;
+function phoneDoneText(e) {
+  const parts = [`${e.imported} imported`];
+  if (e.duplicates > 0) parts.push(`${e.duplicates} already in your library`);
+  const failed = e.received - e.imported - e.duplicates;
+  if (failed > 0) parts.push(`${failed} failed`);
+  return `Received ${plural(e.received, "item")}: ${parts.join(", ")}.`;
+}
 function ImportFromPhoneModal({ onClose }) {
   const [info, setInfo] = reactExports.useState(null);
   const [error, setError] = reactExports.useState(null);
@@ -370259,7 +371114,7 @@ function ImportFromPhoneModal({ onClose }) {
   }, []);
   reactExports.useEffect(() => {
     const offProgress = window.api.phone.onUploadProgress((e) => setStatus(`Receiving ${e.file}…`));
-    const offDone = window.api.phone.onUploadDone((e) => setStatus(`Received ${e.received} item${e.received === 1 ? "" : "s"} — check the timeline.`));
+    const offDone = window.api.phone.onUploadDone((e) => setStatus(phoneDoneText(e)));
     return () => {
       offProgress();
       offDone();
@@ -370999,7 +371854,8 @@ function App() {
         current: "",
         errors: evt.failures,
         done: true,
-        logPath: evt.logPath
+        logPath: evt.logPath,
+        duplicates: evt.duplicates ?? 0
       });
       refreshExtent();
       bumpRefreshKey();
@@ -371081,7 +371937,7 @@ function IngestProgressBar() {
   const ingestProgress = useStore((s) => s.ingestProgress);
   const setIngestProgress = useStore((s) => s.setIngestProgress);
   if (!ingestProgress) return null;
-  const { total, completed, current, errors, done, logPath } = ingestProgress;
+  const { total, completed, current, errors, done, logPath, duplicates = 0 } = ingestProgress;
   const failed = errors.length;
   const pct = total > 0 ? Math.round(completed / total * 100) : 0;
   const state = !done ? "active" : failed > 0 ? "error" : "success";
@@ -371090,7 +371946,9 @@ function IngestProgressBar() {
     success: { bg: "#f0fdf4", border: "#bbf7d0", track: "#bbf7d0", fill: "#22c55e", text: "#166534" },
     error: { bg: "#fef2f2", border: "#fecaca", track: "#fecaca", fill: "#ef4444", text: "#b91c1c" }
   }[state];
-  const label = !done ? `Importing ${completed}/${total} files` : failed > 0 ? `${total - failed}/${total} files imported — ${failed} failed` : `✓ ${total}/${total} files imported`;
+  const imported = total - failed - duplicates;
+  const dupNote = duplicates > 0 ? ` · ${duplicates} already in library` : "";
+  const label = !done ? `Importing ${completed}/${total} files` : failed > 0 ? `${imported}/${total} files imported — ${failed} failed${dupNote}` : `✓ ${imported}/${total} files imported${dupNote}`;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
     padding: "8px 16px",
     background: palette.bg,
@@ -371149,7 +372007,8 @@ function IngestProgressBar() {
 function Main() {
   const { ingestProgress, syncProgress, selectedPeriod, selectedLocation, fileBrowserOpen, openJournalModal, activeView, setActiveView, searchFilters, settings, setSettings } = useStore();
   const browserOpen = fileBrowserOpen || selectedPeriod !== null || selectedLocation !== null;
-  const bottomOpen = browserOpen || searchFilters !== null;
+  const searchStripOpen = searchFilters !== null && activeView !== "files";
+  const bottomOpen = browserOpen || searchStripOpen;
   const isSyncing = syncProgress !== null && syncProgress.phase !== "done";
   const isImporting = ingestProgress !== null && !ingestProgress.done;
   const [importPending, setImportPending] = reactExports.useState(null);
@@ -371275,6 +372134,8 @@ function Main() {
           /* @__PURE__ */ jsxRuntimeExports.jsx(ProfileSwitcher, {}),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
             display: "flex",
+            flexWrap: "wrap",
+            minWidth: 0,
             background: "var(--bg-subtle)",
             borderRadius: 7,
             padding: 2,
@@ -371411,9 +372272,15 @@ function Main() {
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme ?? "light");
 }
+function applyTouch(on) {
+  if (on) document.documentElement.setAttribute("data-touch", "");
+  else document.documentElement.removeAttribute("data-touch");
+}
 applyTheme(useStore.getState().settings?.theme);
+applyTouch(useStore.getState().settings?.touchMode);
 useStore.subscribe((state, prev) => {
   if (state.settings?.theme !== prev.settings?.theme) applyTheme(state.settings?.theme);
+  if (state.settings?.touchMode !== prev.settings?.touchMode) applyTouch(state.settings?.touchMode);
 });
 client.createRoot(document.getElementById("root")).render(
   /* @__PURE__ */ jsxRuntimeExports.jsx(React$2.StrictMode, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(App, {}) })

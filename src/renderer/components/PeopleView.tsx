@@ -65,6 +65,16 @@ export default function PeopleView() {
   const [filter, setFilter] = useState<Filter>('all')
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState<number | null>(null)
+  const focusPersonId = useStore(s => s.focusPersonId)
+  const clearFocusPerson = useStore(s => s.clearFocusPerson)
+  // Arriving from a highlighted name in a journal: show that person.
+  useEffect(() => {
+    if (focusPersonId == null) return
+    setFilter('all')
+    setSearch('')
+    setSelectedId(focusPersonId)
+    clearFocusPerson()
+  }, [focusPersonId, clearFocusPerson])
   const [draft, setDraft] = useState<Person | null>(null)
   const [entries, setEntries] = useState<Entry[]>([])
 

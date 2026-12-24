@@ -145,6 +145,14 @@ export default function SettingsView() {
     setSettings(next)
   }
 
+  async function setDisplay(patch: { touchMode?: boolean; uiScale?: number }) {
+    // Turning touch mode on from 100% also bumps the interface to 125%, which
+    // is what makes the 36px control floor reach fingertip size.
+    if (patch.touchMode && (settings!.uiScale ?? 1) === 1 && patch.uiScale == null) patch = { ...patch, uiScale: 1.25 }
+    await window.api.settings.set(patch)
+    setSettings({ ...settings!, ...patch })
+  }
+
   async function pickLibraryPath() {
     const chosen = await window.api.settings.pickFolder()
     if (!chosen || chosen === settings!.libraryPath) return
@@ -504,6 +512,48 @@ export default function SettingsView() {
               </button>
             )
           })}
+        </div>
+      </div>
+
+      {/* Touch & display */}
+      <div style={section}>
+        <div style={sectionLabel}>Touch &amp; display</div>
+        <div style={card}>
+          <label style={{ ...row, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={!!settings.touchMode}
+              onChange={e => setDisplay({ touchMode: e.target.checked })}
+            />
+            <span style={{ flex: 1 }}>
+              <span style={{ fontWeight: 600, color: 'var(--text)' }}>Touch mode</span>
+              <span style={{ display: 'block', fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>
+                Finger-sized buttons and calendar days, for touchscreens and kiosks.
+                {!settings.touchMode && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0 && ' This screen supports touch.'}
+              </span>
+            </span>
+          </label>
+          <div style={{ ...row, borderBottom: 'none', flexWrap: 'wrap' }}>
+            <span style={{ flex: 1, minWidth: 140, color: 'var(--text)' }}>Interface size</span>
+            <div role="group" aria-label="Interface size" style={{ display: 'flex', gap: 6 }}>
+              {[1, 1.25, 1.5, 1.75].map(s => {
+                const active = Math.abs((settings.uiScale ?? 1) - s) < 0.01
+                return (
+                  <button
+                    key={s}
+                    aria-pressed={active}
+                    onClick={() => setDisplay({ uiScale: s })}
+                    style={{
+                      padding: '6px 12px', borderRadius: 6, cursor: 'pointer', fontSize: 13,
+                      border: active ? '2px solid var(--accent)' : '1px solid var(--border)',
+                      background: active ? 'var(--bg-subtle)' : 'transparent',
+                      color: 'var(--text)', fontWeight: active ? 700 : 400,
+                    }}
+                  >{Math.round(s * 100)}%</button>
+                )
+              })}
+            </div>
+          </div>
         </div>
       </div>
 

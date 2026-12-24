@@ -11,7 +11,7 @@ const extractZip = require("extract-zip");
 const chokidar = require("chokidar");
 const child_process = require("child_process");
 const ffmpegStatic = require("ffmpeg-static");
-const sharp = require("sharp");
+const Module = require("module");
 const exifr = require("exifr");
 const exiftoolVendored = require("exiftool-vendored");
 const http = require("http");
@@ -147,6 +147,41 @@ function ensureLibraryDirs() {
     fs.mkdirSync(dir, { recursive: true });
   }
 }
+const LINE_BREAK_TYPES = /* @__PURE__ */ new Set(["paragraph", "heading", "blockquote", "codeBlock"]);
+function extractPlainText(doc) {
+  const blocks = [];
+  let current = "";
+  const walk = (node) => {
+    if (node.type === "text") {
+      current += node.text ?? "";
+      return;
+    }
+    if (node.type === "hardBreak") {
+      current += "\n";
+      return;
+    }
+    if (node.type === "entryRef") {
+      current += `[${String(node.attrs?.title ?? "")}]`;
+      return;
+    }
+    for (const child of node.content ?? []) walk(child);
+    if (LINE_BREAK_TYPES.has(node.type)) {
+      blocks.push(current);
+      current = "";
+    }
+  };
+  walk(doc);
+  if (current) blocks.push(current);
+  return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function plainTextFromJson(json) {
+  if (!json) return null;
+  try {
+    return extractPlainText(JSON.parse(json));
+  } catch {
+    return null;
+  }
+}
 function initSchema(db2) {
   db2.exec(`
     CREATE TABLE IF NOT EXISTS groups (
@@ -180,7 +215,9 @@ function initSchema(db2) {
       created_at        INTEGER NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS idx_entries_timestamp ON entries(timestamp);
+    -- timestamp first for range scans; group_id and type make it covering for the
+    -- timeline histogram (getHistogram), which reads only those three columns.
+    CREATE INDEX IF NOT EXISTS idx_entries_ts_group_type ON entries(timestamp, group_id, type);
     CREATE INDEX IF NOT EXISTS idx_entries_group_id  ON entries(group_id);
     CREATE INDEX IF NOT EXISTS idx_entries_group_timestamp ON entries(group_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_entries_created_at ON entries(created_at);
@@ -342,6 +379,17 @@ function applyMigrations(db2) {
   if (!entryCols.has("longitude")) db2.exec(`ALTER TABLE entries ADD COLUMN longitude REAL`);
   if (!entryCols.has("gps_scanned")) db2.exec(`ALTER TABLE entries ADD COLUMN gps_scanned INTEGER NOT NULL DEFAULT 0`);
   if (!entryCols.has("volume_id")) db2.exec(`ALTER TABLE entries ADD COLUMN volume_id INTEGER REFERENCES volumes(id) ON DELETE SET NULL`);
+  if (!entryCols.has("plain_text")) {
+    db2.exec(`ALTER TABLE entries ADD COLUMN plain_text TEXT`);
+    const rows = db2.prepare(`SELECT id, rich_text_json FROM entries WHERE rich_text_json IS NOT NULL`).all();
+    const set = db2.prepare(`UPDATE entries SET plain_text = ? WHERE id = ?`);
+    db2.transaction(() => {
+      for (const r of rows) set.run(plainTextFromJson(r.rich_text_json), r.id);
+    })();
+  }
+  db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_timestamp ON entries(timestamp)`);
+  db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_title_ts ON entries(title, timestamp DESC)`);
+  db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_type_ts ON entries(type, timestamp DESC)`);
   db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)`);
   db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_volume_id ON entries(volume_id)`);
   const groupCols = new Set(
@@ -405,7 +453,9 @@ function getSettings() {
     groupSidebarWidth: base.groupSidebarWidth ?? 220,
     eventsPanelWidth: base.eventsPanelWidth ?? 272,
     spotifyPanelWidth: base.spotifyPanelWidth ?? 272,
-    spotifyHistoryCollapsed: base.spotifyHistoryCollapsed ?? false
+    spotifyHistoryCollapsed: base.spotifyHistoryCollapsed ?? false,
+    touchMode: base.touchMode ?? false,
+    uiScale: base.uiScale ?? 1
   };
   return cached;
 }
@@ -417,6 +467,16 @@ function saveSettings(settings) {
 }
 function invalidateSettingsCache() {
   cached = null;
+}
+function applyUiScale() {
+  const scale = clampUiScale(getSettings().uiScale);
+  for (const win of electron.BrowserWindow.getAllWindows()) {
+    if (!win.webContents.isDestroyed()) win.webContents.setZoomFactor(scale);
+  }
+}
+function clampUiScale(v) {
+  const n = typeof v === "number" && Number.isFinite(v) ? v : 1;
+  return Math.min(2, Math.max(0.75, n));
 }
 function listGroups() {
   return getDb().prepare("SELECT * FROM groups ORDER BY name").all();
@@ -544,10 +604,67 @@ function bucketExprSql(zoomLevel, column = "timestamp") {
   }
   return `CAST(strftime('%s', date(datetime(${column}/1000, 'unixepoch', 'localtime')), 'utc') AS INTEGER) * 1000`;
 }
+const MAX_RANGE_BUCKETS = 2e4;
+function localBucketRanges(zoomLevel, from, to) {
+  if (!(to > from)) return [];
+  const d = new Date(from);
+  const first = zoomLevel === "year" ? new Date(d.getFullYear(), 0, 1) : zoomLevel === "month" ? new Date(d.getFullYear(), d.getMonth(), 1) : new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const next = (x) => zoomLevel === "year" ? new Date(x.getFullYear() + 1, 0, 1) : zoomLevel === "month" ? new Date(x.getFullYear(), x.getMonth() + 1, 1) : new Date(x.getFullYear(), x.getMonth(), x.getDate() + 1);
+  const out = [];
+  for (let cur = first; cur.getTime() < to; ) {
+    const n = next(cur);
+    out.push([cur.getTime(), n.getTime()]);
+    if (out.length > MAX_RANGE_BUCKETS) return null;
+    cur = n;
+  }
+  return out;
+}
+function rangeIndex(ranges, ts) {
+  let lo = 0, hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    if (ts < ranges[mid][0]) hi = mid - 1;
+    else if (ts >= ranges[mid][1]) lo = mid + 1;
+    else return mid;
+  }
+  return -1;
+}
 function groupFilterSql(groupId) {
   return `group_id IN (${getGroupSubtreeIds(groupId).join(", ")})`;
 }
 function getHistogram(from, to, zoomLevel, groupId) {
+  const ranges = localBucketRanges(zoomLevel, from, to);
+  if (ranges) {
+    const rows = getDb().prepare(`
+      SELECT timestamp, group_id, type FROM entries
+      WHERE timestamp >= :from AND timestamp < :to${groupId != null ? ` AND ${groupFilterSql(groupId)}` : ""}
+      ORDER BY timestamp
+    `).raw().all({ from, to });
+    const out = [];
+    let i = -1, end = -Infinity;
+    let tally = /* @__PURE__ */ new Map();
+    const flush = () => {
+      for (const b of tally.values()) out.push(b);
+      tally = /* @__PURE__ */ new Map();
+    };
+    for (const [ts, gid, type] of rows) {
+      if (ts >= end) {
+        flush();
+        i = rangeIndex(ranges, ts);
+        if (i < 0) {
+          end = -Infinity;
+          continue;
+        }
+        end = ranges[i][1];
+      }
+      const key2 = gid == null ? type : type + gid;
+      const b = tally.get(key2);
+      if (b) b.count++;
+      else tally.set(key2, { bucket_start: ranges[i][0], group_id: gid, type, count: 1 });
+    }
+    flush();
+    return out;
+  }
   const bucketExpr = bucketExprSql(zoomLevel);
   const sql = `
     SELECT
@@ -589,61 +706,103 @@ function getEntry(id) {
   return getDb().prepare("SELECT * FROM entries WHERE id = ?").get(id);
 }
 function updateEntry(id, patch) {
-  const fields = Object.keys(patch).map((k) => `${k} = @${k}`).join(", ");
-  getDb().prepare(`UPDATE entries SET ${fields} WHERE id = @id`).run({ ...patch, id });
+  const row = { ...patch };
+  if (patch.rich_text_json !== void 0) row.plain_text = plainTextFromJson(patch.rich_text_json);
+  const fields = Object.keys(row).map((k) => `${k} = @${k}`).join(", ");
+  getDb().prepare(`UPDATE entries SET ${fields} WHERE id = @id`).run({ ...row, id });
 }
 function deleteEntries(ids) {
   if (ids.length === 0) return;
   const placeholders = ids.map(() => "?").join(", ");
   getDb().prepare(`DELETE FROM entries WHERE id IN (${placeholders})`).run(...ids);
 }
+function buildListScopeSql(opts) {
+  const f = buildSearchFilterSql(opts.filters ?? {});
+  const clauses = [];
+  if (f.whereSql) clauses.push(f.whereSql.replace(/^WHERE /, ""));
+  if (opts.groupId != null) clauses.push(`e.${groupFilterSql(opts.groupId)}`);
+  return {
+    fromSql: `entries e LEFT JOIN groups g ON g.id = e.group_id ${f.tagJoin}`,
+    whereSql: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "",
+    params: f.params,
+    // The tag-filter join can yield one row per matching tag; collapse those.
+    // Left off otherwise so the plain listing keeps using the timestamp index.
+    groupSql: f.tagJoin ? "GROUP BY e.id" : ""
+  };
+}
 function listAllEntries(opts) {
   const dir = opts.sortDir === "asc" ? "ASC" : "DESC";
-  const where = opts.groupId != null ? `WHERE e.${groupFilterSql(opts.groupId)}` : "";
+  const { fromSql, whereSql, params, groupSql } = buildListScopeSql(opts);
   const paginated = Number.isFinite(opts.limit) && Number.isFinite(opts.offset);
   const pageSql = paginated ? "LIMIT @limit OFFSET @offset" : "";
-  const params = paginated ? { limit: opts.limit, offset: opts.offset } : {};
+  if (paginated) {
+    params.limit = opts.limit;
+    params.offset = opts.offset;
+  }
+  const tagNamesSql = paginated ? `, (SELECT group_concat(name, ', ') FROM (SELECT t.name FROM entry_tags x JOIN tags t ON t.id = x.tag_id WHERE x.entry_id = e.id ORDER BY t.name)) AS tag_names` : "";
   if (opts.sortBy === "tag") {
     return getDb().prepare(`
-      SELECT e.*
-      FROM entries e
-      LEFT JOIN entry_tags et ON et.entry_id = e.id
-      LEFT JOIN tags t ON t.id = et.tag_id
-      ${where}
+      SELECT e.*${tagNamesSql}
+      FROM ${fromSql}
+      LEFT JOIN entry_tags sort_et ON sort_et.entry_id = e.id
+      LEFT JOIN tags sort_t ON sort_t.id = sort_et.tag_id
+      ${whereSql}
       GROUP BY e.id
       ORDER BY
-        CASE WHEN MIN(t.name) IS NULL THEN 1 ELSE 0 END ASC,
-        MIN(t.name) ${dir},
-        e.timestamp DESC
+        CASE WHEN MIN(sort_t.name) IS NULL THEN 1 ELSE 0 END ASC,
+        MIN(sort_t.name) ${dir},
+        e.timestamp DESC, e.id DESC
       ${pageSql}
     `).all(params);
   }
-  const col = opts.sortBy === "date" ? "timestamp" : opts.sortBy === "title" ? "title" : "type";
-  const tie = opts.sortBy === "date" ? "" : ", timestamp DESC";
-  const simpleWhere = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : "";
+  const col = opts.sortBy === "date" ? "e.timestamp" : opts.sortBy === "title" ? "e.title" : "e.type";
+  const order = opts.sortBy === "date" ? `e.timestamp ${dir}, e.id ${dir}` : dir === "ASC" ? `${col} ASC, e.timestamp DESC, e.id ASC` : `${col} DESC, e.timestamp ASC, e.id DESC`;
   return getDb().prepare(`
-    SELECT * FROM entries
-    ${simpleWhere}
-    ORDER BY ${col} ${dir}${tie}
+    SELECT e.*${tagNamesSql} FROM ${fromSql}
+    ${whereSql}
+    ${groupSql}
+    ORDER BY ${order}
     ${pageSql}
   `).all(params);
 }
+function listAllEntryIds(opts) {
+  const { fromSql, whereSql, params } = buildListScopeSql(opts);
+  return getDb().prepare(`SELECT DISTINCT e.id FROM ${fromSql} ${whereSql}`).pluck().all(params);
+}
 function countAllEntries(opts) {
-  const where = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : "";
-  const row = getDb().prepare(`SELECT COUNT(*) AS count FROM entries ${where}`).get();
+  const { fromSql, whereSql, params } = buildListScopeSql(opts);
+  const row = getDb().prepare(`SELECT COUNT(DISTINCT e.id) AS count FROM ${fromSql} ${whereSql}`).get(params);
   return row.count;
 }
 function getMonthBuckets(opts) {
   const dir = opts.sortDir === "asc" ? "ASC" : "DESC";
-  const where = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : "";
-  const bucketExpr = bucketExprSql("month");
+  const { fromSql, whereSql, params } = buildListScopeSql(opts);
+  const extent = getDataExtent();
+  if (!extent) return [];
+  const ranges = localBucketRanges("month", extent.min, extent.max + 1);
+  if (ranges) {
+    const stamps = getDb().prepare(`
+      SELECT DISTINCT e.id, e.timestamp FROM ${fromSql} ${whereSql}
+    `).raw().all(params);
+    const counts = new Array(ranges.length).fill(0);
+    for (const [, ts] of stamps) {
+      const i = rangeIndex(ranges, ts);
+      if (i >= 0) counts[i]++;
+    }
+    const out = [];
+    counts.forEach((count, i) => {
+      if (count > 0) out.push({ bucketStart: ranges[i][0], count });
+    });
+    return opts.sortDir === "asc" ? out : out.reverse();
+  }
+  const bucketExpr = bucketExprSql("month", "e.timestamp");
   const rows = getDb().prepare(`
-    SELECT ${bucketExpr} AS bucket_start, COUNT(*) AS count
-    FROM entries
-    ${where}
+    SELECT ${bucketExpr} AS bucket_start, COUNT(DISTINCT e.id) AS count
+    FROM ${fromSql}
+    ${whereSql}
     GROUP BY bucket_start
     ORDER BY bucket_start ${dir}
-  `).all();
+  `).all(params);
   return rows.map((r) => ({ bucketStart: r.bucket_start, count: r.count }));
 }
 const RECENTLY_ADDED_WINDOW_MS = 30 * 24 * 60 * 60 * 1e3;
@@ -673,12 +832,17 @@ function getEntryReferences(entryId) {
     ORDER BY e.timestamp DESC
   `).all(entryId);
 }
+function existingEntryIds(ids) {
+  const clean = [...new Set(ids)].filter(Number.isInteger);
+  if (clean.length === 0) return [];
+  return getDb().prepare(`SELECT id FROM entries WHERE id IN (${clean.map(() => "?").join(", ")})`).pluck().all(...clean);
+}
 function setEntryReferences(entryId, refEntryIds) {
   const db2 = getDb();
   const ids = refEntryIds.filter((id) => id !== entryId);
   db2.transaction(() => {
     db2.prepare("DELETE FROM entry_references WHERE entry_id = ?").run(entryId);
-    const ins = db2.prepare("INSERT OR IGNORE INTO entry_references (entry_id, ref_entry_id) VALUES (?, ?)");
+    const ins = db2.prepare("INSERT OR IGNORE INTO entry_references (entry_id, ref_entry_id) SELECT ?, id FROM entries WHERE id = ?");
     for (const id of ids) ins.run(entryId, id);
   })();
   return getEntryReferences(entryId);
@@ -691,16 +855,35 @@ function getEntryReferencedBy(entryId) {
     ORDER BY e.timestamp DESC
   `).all(entryId);
 }
+function likeContains(text) {
+  return `%${text.replace(/[\\%_]/g, "\\$&")}%`;
+}
+const SEARCHABLE_PATH_SQL = `(CASE WHEN e.file_path LIKE 'files/%' THEN substr(e.file_path, 7) ELSE e.file_path END)`;
+function groupsTaggedWithin(tagIds) {
+  const ids = tagIds.map(Number).filter(Number.isInteger);
+  if (!ids.length) return [];
+  const rows = getDb().prepare(`
+    WITH RECURSIVE t(id) AS (
+      SELECT group_id FROM group_tags WHERE tag_id IN (${ids.map(() => "?").join(", ")})
+      UNION
+      SELECT g.id FROM groups g JOIN t ON g.parent_id = t.id
+    )
+    SELECT id FROM t
+  `).raw().all(...ids);
+  return rows.map((r) => r[0]);
+}
 function buildSearchFilterSql(filters) {
   const where = [];
   const params = {};
   if (filters.text && filters.text.trim()) {
-    where.push("(e.title LIKE @text OR e.file_path LIKE @text OR e.rich_text_json LIKE @text OR g.name LIKE @text)");
-    params.text = `%${filters.text.trim()}%`;
+    where.push(`(e.title LIKE @text ESCAPE '\\' OR e.plain_text LIKE @text ESCAPE '\\'
+      OR (e.type != 'journal' AND ${SEARCHABLE_PATH_SQL} LIKE @text ESCAPE '\\')
+      OR g.name LIKE @text ESCAPE '\\')`);
+    params.text = likeContains(filters.text.trim());
   }
   if (filters.fileName && filters.fileName.trim()) {
-    where.push("e.file_path LIKE @fileName");
-    params.fileName = `%${filters.fileName.trim()}%`;
+    where.push(`${SEARCHABLE_PATH_SQL} LIKE @fileName ESCAPE '\\'`);
+    params.fileName = likeContains(filters.fileName.trim());
   }
   if (filters.types && filters.types.length > 0) {
     const keys = filters.types.map((_, i) => `@type${i}`);
@@ -725,9 +908,9 @@ function buildSearchFilterSql(filters) {
     });
     tagJoin = `
       LEFT JOIN entry_tags et ON et.entry_id = e.id AND et.tag_id IN (${keys.join(", ")})
-      LEFT JOIN group_tags gt ON gt.group_id = e.group_id AND gt.tag_id IN (${keys.join(", ")})
     `;
-    where.push("(et.tag_id IS NOT NULL OR gt.tag_id IS NOT NULL)");
+    const groupIds = groupsTaggedWithin(filters.tagIds);
+    where.push(groupIds.length ? `(et.tag_id IS NOT NULL OR e.group_id IN (${groupIds.join(", ")}))` : "et.tag_id IS NOT NULL");
   }
   return { whereSql: where.length ? `WHERE ${where.join(" AND ")}` : "", tagJoin, params };
 }
@@ -760,13 +943,13 @@ function insertEntry(entry) {
   const result = getDb().prepare(`
     INSERT INTO entries
       (type, timestamp, title, file_path, thumbnail_small, thumbnail_medium,
-       thumbnail_large, duration_seconds, rich_text_json, group_id, needs_date_review,
+       thumbnail_large, duration_seconds, rich_text_json, plain_text, group_id, needs_date_review,
        is_missing, content_hash, original_file_name, import_mode, volume_id, latitude, longitude, gps_scanned, created_at)
     VALUES
       (@type, @timestamp, @title, @file_path, @thumbnail_small, @thumbnail_medium,
-       @thumbnail_large, @duration_seconds, @rich_text_json, @group_id, @needs_date_review,
+       @thumbnail_large, @duration_seconds, @rich_text_json, @plain_text, @group_id, @needs_date_review,
        @is_missing, @content_hash, @original_file_name, @import_mode, @volume_id, @latitude, @longitude, @gps_scanned, @created_at)
-  `).run(entry);
+  `).run({ ...entry, plain_text: plainTextFromJson(entry.rich_text_json) });
   return result.lastInsertRowid;
 }
 function getEntriesWithLocation() {
@@ -852,6 +1035,26 @@ function findDuplicatesByNameSize() {
   `).all();
   return rows.map((r) => ({ key: r.key, count: r.count, entryIds: r.ids.split(",").map(Number) }));
 }
+const req = Module.createRequire(__filename);
+function useWasmBinding() {
+  if (process.platform !== "linux" || process.env.TIMELINE_SHARP === "native") return;
+  const bindingPath = req.resolve("sharp/lib/sharp.js");
+  if (req.cache[bindingPath]) return;
+  try {
+    const sharpReq = Module.createRequire(bindingPath);
+    const binding = sharpReq("@img/sharp-wasm32/sharp.node");
+    const m = new Module(bindingPath);
+    m.filename = bindingPath;
+    m.loaded = true;
+    m.exports = binding;
+    req.cache[bindingPath] = m;
+    console.log("[sharp] using the WebAssembly build");
+  } catch (err) {
+    console.warn("[sharp] WebAssembly build not available, using the native one:", err.message);
+  }
+}
+useWasmBinding();
+const sharp = req("sharp");
 function listVolumes() {
   return getDb().prepare("SELECT * FROM volumes ORDER BY label").all();
 }
@@ -1044,6 +1247,28 @@ async function writePhotoGPS(absPath, latitude, longitude) {
     },
     { writeArgs: ["-overwrite_original"] }
   );
+}
+const TTL_MS = 6e4;
+const recent = /* @__PURE__ */ new Map();
+let lastPrune = 0;
+const key = (p) => path.resolve(p);
+function noteSelfWrite(absPath) {
+  const now = Date.now();
+  recent.set(key(absPath), now + TTL_MS);
+  if (now - lastPrune > TTL_MS) {
+    lastPrune = now;
+    for (const [k, until] of recent) if (until < now) recent.delete(k);
+  }
+}
+function isSelfWrite(absPath) {
+  const k = key(absPath);
+  const until = recent.get(k);
+  if (until == null) return false;
+  if (until < Date.now()) {
+    recent.delete(k);
+    return false;
+  }
+  return true;
 }
 function mountPathForVolumeId(volumeId) {
   const vol = getVolumeById(volumeId);
@@ -1262,6 +1487,7 @@ async function copyWithUniqueName(sourcePath, destDir, fileName) {
   for (let n = 1; ; n++) {
     const destName = n === 1 ? fileName : `${stem} (${n})${ext}`;
     try {
+      noteSelfWrite(path.join(destDir, destName));
       await fs$1.copyFile(sourcePath, path.join(destDir, destName), fs$1.constants.COPYFILE_EXCL);
       return destName;
     } catch (err) {
@@ -1505,10 +1731,11 @@ const CONCURRENCY = 4;
 async function ingestFiles(filePaths, mode, volumeId, onProgress) {
   const files = await expandPaths(filePaths);
   const total = files.length;
-  if (total === 0) return { insertedIds: [], failures: [], total: 0 };
+  if (total === 0) return { insertedIds: [], failures: [], total: 0, duplicates: 0 };
   let nextIndex = 0;
   let completed = 0;
   const insertedIds = [];
+  let duplicates = 0;
   const failures = [];
   onProgress({ total, completed: 0, current: path.basename(files[0].filePath) });
   const worker = async () => {
@@ -1521,6 +1748,7 @@ async function ingestFiles(filePaths, mode, volumeId, onProgress) {
       try {
         const result = await ingestOne(src, relDir, groupPath, mode, volumeId);
         if (result.id != null) insertedIds.push(result.id);
+        else if (result.skipped) duplicates++;
       } catch (e) {
         error = e.message ?? String(e);
         failures.push({ file: src, error });
@@ -1531,7 +1759,7 @@ async function ingestFiles(filePaths, mode, volumeId, onProgress) {
   };
   const workers = Array.from({ length: Math.min(CONCURRENCY, total) }, worker);
   await Promise.all(workers);
-  return { insertedIds, failures, total };
+  return { insertedIds, failures, total, duplicates };
 }
 let isSyncing = false;
 let watcher = null;
@@ -1680,9 +1908,12 @@ function startWatcher() {
     ignoreInitial: true,
     persistent: true,
     depth: 99,
-    awaitWriteFinish: { stabilityThreshold: 1e3, pollInterval: 500 }
+    awaitWriteFinish: { stabilityThreshold: 1e3, pollInterval: 500 },
+    // Skip files the app wrote itself (see selfWrites.ts).
+    ignored: (p) => isSelfWrite(p)
   });
   watcher.on("add", async (filePath) => {
+    if (isSelfWrite(filePath)) return;
     const wins = electron.BrowserWindow.getAllWindows();
     let mode = "copy";
     let volumeId = null;
@@ -2176,29 +2407,6 @@ function getArtistMonthlyForYear(year, artistName) {
   return monthly;
 }
 const JOURNAL_DIR_NAME = "Journal Entries";
-const LINE_BREAK_TYPES = /* @__PURE__ */ new Set(["paragraph", "heading", "blockquote", "codeBlock"]);
-function extractPlainText(doc) {
-  const blocks = [];
-  let current = "";
-  const walk = (node) => {
-    if (node.type === "text") {
-      current += node.text ?? "";
-      return;
-    }
-    if (node.type === "hardBreak") {
-      current += "\n";
-      return;
-    }
-    for (const child of node.content ?? []) walk(child);
-    if (LINE_BREAK_TYPES.has(node.type)) {
-      blocks.push(current);
-      current = "";
-    }
-  };
-  walk(doc);
-  if (current) blocks.push(current);
-  return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-}
 function sanitizeFileName$1(name) {
   return name.replace(/[\/\\:*?"<>|]/g, "").replace(/\s+/g, " ").replace(/^\.+/, "").trim().slice(0, 200).trim();
 }
@@ -2232,6 +2440,7 @@ async function syncJournalFile(entryId) {
     const stem = sanitizeFileName$1(entry.title ?? "") || `Journal ${new Date(entry.timestamp).toISOString().slice(0, 10)}`;
     destPath = await uniquePath(dir, stem, ".txt");
   }
+  noteSelfWrite(destPath);
   await fs$1.writeFile(destPath, text, "utf8");
   const hash = await computeFileHash(destPath);
   const relPath = path.relative(getLibraryPath(), destPath).split(path.sep).join("/");
@@ -2314,17 +2523,17 @@ async function analyze(s, onProgress) {
       } catch {
       }
     }
-    const key = e.content_hash == null ? null : e.type === "journal" ? `${e.content_hash}@${e.timestamp}` : e.content_hash;
+    const key2 = e.content_hash == null ? null : e.type === "journal" ? `${e.content_hash}@${e.timestamp}` : e.content_hash;
     const existing = e.content_hash ? e.type === "journal" ? findJournal.get(e.content_hash, e.timestamp) : findByHash.get(e.content_hash) : findByShape.get(e.type, e.timestamp, e.title);
     if (existing) {
       const canRelink = !!existing.is_missing && existing.import_mode === "copy" && archivePath !== null;
       plan.push({ src: e, action: canRelink ? "relink" : "duplicate", existingId: existing.id, archivePath });
       entriesDuplicate++;
-    } else if (key != null && newByKey.has(key)) {
-      plan.push({ src: e, action: "dup-of-new", dupOfSrcId: newByKey.get(key), archivePath });
+    } else if (key2 != null && newByKey.has(key2)) {
+      plan.push({ src: e, action: "dup-of-new", dupOfSrcId: newByKey.get(key2), archivePath });
       entriesDuplicate++;
     } else {
-      if (key != null) newByKey.set(key, e.id);
+      if (key2 != null) newByKey.set(key2, e.id);
       plan.push({ src: e, action: "new", archivePath });
       entriesNew++;
       if (e.file_path && !archivePath) entriesMissingFile++;
@@ -2813,10 +3022,12 @@ function registerEntryHandlers() {
   electron.ipcMain.handle("entries:searchCount", (_, filters) => countSearchResults(filters ?? {}));
   electron.ipcMain.handle("entries:listAll", (_, opts) => listAllEntries(opts));
   electron.ipcMain.handle("entries:listAllCount", (_, opts) => countAllEntries(opts ?? {}));
+  electron.ipcMain.handle("entries:listAllIds", (_, opts) => listAllEntryIds(opts ?? {}));
   electron.ipcMain.handle("entries:monthBuckets", (_, opts) => getMonthBuckets(opts));
   electron.ipcMain.handle("entries:recentlyAdded", (_, opts) => getRecentlyAdded(opts));
   electron.ipcMain.handle("entries:recentlyAddedCount", (_, opts) => countRecentlyAdded(opts ?? {}));
   electron.ipcMain.handle("entries:references", (_, entryId) => getEntryReferences(entryId));
+  electron.ipcMain.handle("entries:existingIds", (_, ids) => existingEntryIds(Array.isArray(ids) ? ids : []));
   electron.ipcMain.handle("entries:setReferences", (_, entryId, refEntryIds) => setEntryReferences(entryId, refEntryIds));
   electron.ipcMain.handle("entries:referencedBy", (_, entryId) => getEntryReferencedBy(entryId));
   electron.ipcMain.handle("entries:get", (_, id) => getEntry(id));
@@ -2857,7 +3068,10 @@ function registerEntryHandlers() {
       }
     }
     try {
-      if (path.resolve(dest) !== path.resolve(abs)) await fs$1.rename(abs, dest);
+      if (path.resolve(dest) !== path.resolve(abs)) {
+        noteSelfWrite(dest);
+        await fs$1.rename(abs, dest);
+      }
     } catch (err) {
       updateEntry(id, { title });
       return { ok: false, fileRenamed: false, error: `Could not rename the file on disk: ${err.message}` };
@@ -2932,11 +3146,10 @@ function registerEntryHandlers() {
   });
   electron.ipcMain.handle("entries:delete", async (_, ids) => {
     const entries = ids.map((id) => getEntry(id)).filter(Boolean);
-    deleteEntries(ids);
     const libraryPath = getLibraryPath();
     for (const entry of entries) {
-      for (const key of ["thumbnail_small", "thumbnail_medium", "thumbnail_large"]) {
-        const rel = entry[key];
+      for (const key2 of ["thumbnail_small", "thumbnail_medium", "thumbnail_large"]) {
+        const rel = entry[key2];
         if (!rel) continue;
         try {
           await fs$1.unlink(path.join(libraryPath, rel));
@@ -2950,6 +3163,7 @@ function registerEntryHandlers() {
         }
       }
     }
+    deleteEntries(ids);
   });
   electron.ipcMain.handle("entries:create", async (_, data) => {
     const id = insertEntry({
@@ -3131,7 +3345,7 @@ function registerIngestHandlers() {
       if (!sender.isDestroyed()) sender.send(channel, data);
     };
     try {
-      const { insertedIds, failures, total } = await ingestFiles(filePaths, "copy", null, (progress) => {
+      const { insertedIds, failures, total, duplicates } = await ingestFiles(filePaths, "copy", null, (progress) => {
         send2("ingest:progress", progress);
       });
       if (tagNames.length > 0 && insertedIds.length > 0) {
@@ -3139,12 +3353,12 @@ function registerIngestHandlers() {
       }
       if (total === 0) return;
       const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null;
-      const done = { total, imported: total - failures.length, failures, logPath };
+      const done = { total, imported: insertedIds.length, duplicates, failures, logPath };
       send2("ingest:done", done);
     } catch (e) {
       const failures = [{ file: filePaths.join(", "), error: e.message ?? String(e) }];
       const logPath = await writeImportErrorLog(failures);
-      const done = { total: filePaths.length, imported: 0, failures, logPath };
+      const done = { total: filePaths.length, imported: 0, duplicates: 0, failures, logPath };
       send2("ingest:done", done);
     }
   });
@@ -3491,6 +3705,7 @@ async function renameWithUniqueName(sourceAbs, destDir, fileName) {
       continue;
     } catch {
     }
+    noteSelfWrite(destPath);
     try {
       await fs.promises.rename(sourceAbs, destPath);
     } catch (err) {
@@ -3681,7 +3896,7 @@ function registerShelfHandlers() {
     }
     stopWatcher();
     try {
-      const { insertedIds, failures, total } = await ingestFiles(filePaths, "copy", null, (progress) => {
+      const { insertedIds, failures, total, duplicates } = await ingestFiles(filePaths, "copy", null, (progress) => {
         send2("ingest:progress", progress);
       });
       result.indexed = insertedIds.length;
@@ -3689,7 +3904,7 @@ function registerShelfHandlers() {
       result.failures = failures;
       if (total > 0) {
         const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null;
-        const done = { total, imported: total - failures.length, failures, logPath };
+        const done = { total, imported: insertedIds.length, duplicates, failures, logPath };
         send2("ingest:done", done);
       }
     } finally {
@@ -3874,6 +4089,7 @@ async function generateTestData() {
       const fileName = `test_${runId}_${String(n + 1).padStart(4, "0")}${ext}`;
       const content = `timeline test file ${runId} ${n + 1}
 `;
+      noteSelfWrite(path.join(destDir, fileName));
       await fs$1.writeFile(path.join(destDir, fileName), content);
       const { latitude, longitude } = decideLocation(type, slot.theme);
       pending.push({
@@ -3979,6 +4195,7 @@ function registerSettingsHandlers() {
   electron.ipcMain.handle("settings:get", () => getSettings());
   electron.ipcMain.handle("settings:set", (_, patch) => {
     saveSettings({ ...getSettings(), ...patch });
+    if ("uiScale" in patch) applyUiScale();
     if ("watchedFolders" in patch) restartWatcher();
   });
   electron.ipcMain.handle("settings:pickFolder", async () => {
@@ -4142,10 +4359,10 @@ function getMediaUrl(entryId) {
   if (!serverPort || !resolveEntryFilePath(entryId)) return null;
   return `http://127.0.0.1:${serverPort}/media/${entryId}?token=${serverToken}`;
 }
-function handleRequest$1(req, res) {
-  const url2 = new URL(req.url ?? "/", "http://127.0.0.1");
+function handleRequest$1(req2, res) {
+  const url2 = new URL(req2.url ?? "/", "http://127.0.0.1");
   const match = url2.pathname.match(/^\/media\/(\d+)$/);
-  if (req.method !== "GET" || !match || url2.searchParams.get("token") !== serverToken) {
+  if (req2.method !== "GET" || !match || url2.searchParams.get("token") !== serverToken) {
     res.writeHead(403).end();
     return;
   }
@@ -4158,7 +4375,7 @@ function handleRequest$1(req, res) {
     return;
   }
   const mime = MEDIA_MIME[path.extname(abs).toLowerCase()] ?? "application/octet-stream";
-  const range = req.headers.range?.match(/bytes=(\d+)-(\d*)/);
+  const range = req2.headers.range?.match(/bytes=(\d+)-(\d*)/);
   let start = 0;
   let end = size - 1;
   if (range) {
@@ -4393,6 +4610,7 @@ function renderUploadPage(token2) {
   var CONCURRENCY = 2;
   var list = document.getElementById('list');
   var doneMsg = document.getElementById('doneMsg');
+  var sentNew = 0, sentDup = 0;
   var picker = document.getElementById('picker');
   var queue = [];
   var active = 0;
@@ -4424,6 +4642,7 @@ function renderUploadPage(token2) {
       upload(queue.shift());
     }
     if (active === 0 && queue.length === 0 && list.children.length && !hasError()) {
+      doneMsg.textContent = 'All uploaded: ' + sentNew + ' new' + (sentDup ? ', ' + sentDup + ' already in your library' : '') + '. Pick more or close this tab.';
       doneMsg.hidden = false;
     }
   }
@@ -4446,8 +4665,11 @@ function renderUploadPage(token2) {
       active--;
       if (xhr.status === 200) {
         item.fill.style.width = '100%';
+        var dup = false;
+        try { dup = JSON.parse(xhr.responseText).duplicates > 0; } catch (e) {}
         item.status.className = 'status ok';
-        item.status.textContent = 'Sent';
+        item.status.textContent = dup ? 'Already in library' : 'Sent';
+        if (dup) { sentDup++; } else { sentNew++; }
       } else {
         fail(item);
       }
@@ -4488,6 +4710,24 @@ let token = "";
 let stagingDir = "";
 let progressSender = null;
 let ingestChain = Promise.resolve();
+const BATCH_QUIET_MS = 1500;
+let activeUploads = 0;
+let pendingFiles = [];
+let pendingDirs = [];
+let flushTimer = null;
+function scheduleFlush() {
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = null;
+  if (activeUploads > 0) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    if (activeUploads > 0) return;
+    const files = pendingFiles, dirs = pendingDirs;
+    pendingFiles = [];
+    pendingDirs = [];
+    enqueueIngest(files, dirs);
+  }, BATCH_QUIET_MS);
+}
 function send(channel, data) {
   if (progressSender && !progressSender.isDestroyed()) progressSender.send(channel, data);
 }
@@ -4535,29 +4775,45 @@ function sendMessage(res, code, message) {
   res.writeHead(code, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
   res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><body style="font:16px/1.5 system-ui,sans-serif;padding:40px;text-align:center">${message}</body>`);
 }
-function handleRequest(req, res) {
-  const url2 = new URL(req.url ?? "/", "http://localhost");
+function handleRequest(req2, res) {
+  const url2 = new URL(req2.url ?? "/", "http://localhost");
   if (!token || url2.searchParams.get("token") !== token) {
     sendMessage(res, 403, "This link has expired. On your computer, reopen “Import from phone” and scan the new QR code.");
     return;
   }
-  if (req.method === "GET" && (url2.pathname === "/" || url2.pathname === "/index.html")) {
+  if (req2.method === "GET" && (url2.pathname === "/" || url2.pathname === "/index.html")) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
     res.end(renderUploadPage(token));
     return;
   }
-  if (req.method === "POST" && url2.pathname === "/upload") {
-    handleUpload(req, res).catch(() => {
+  if (req2.method === "POST" && url2.pathname === "/upload") {
+    handleUpload(req2, res).catch(() => {
       if (!res.headersSent) res.writeHead(500).end();
     });
     return;
   }
   sendMessage(res, 404, "Not found.");
 }
-async function handleUpload(req, res) {
+async function handleUpload(req2, res) {
   const reqDir = path.join(stagingDir, crypto.randomBytes(4).toString("hex"));
   await fs$1.mkdir(reqDir, { recursive: true });
-  const bb = busboy({ headers: req.headers, limits: { fileSize: MAX_FILE_BYTES, files: MAX_FILES } });
+  activeUploads++;
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  let finished = false;
+  const finish = (files) => {
+    if (finished) return;
+    finished = true;
+    activeUploads = Math.max(0, activeUploads - 1);
+    if (files.length) console.log(`[phone] upload finished: ${files.length} file(s), ${activeUploads} still uploading`);
+    pendingFiles.push(...files);
+    pendingDirs.push(reqDir);
+    scheduleFlush();
+  };
+  res.on("close", () => finish([]));
+  const bb = busboy({ headers: req2.headers, limits: { fileSize: MAX_FILE_BYTES, files: MAX_FILES } });
   const used = /* @__PURE__ */ new Set();
   const completed = [];
   const writes = [];
@@ -4599,41 +4855,54 @@ async function handleUpload(req, res) {
   });
   bb.on("close", async () => {
     await Promise.all(writes);
+    let duplicates = 0;
+    for (const f of completed) {
+      try {
+        if (findEntryByHash(await computeFileHash(f))) duplicates++;
+      } catch {
+      }
+    }
     if (!res.headersSent) {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, received: completed.length }));
+      res.end(JSON.stringify({ ok: true, received: completed.length, duplicates }));
     }
-    enqueueIngest(completed, reqDir);
+    finish(completed);
   });
   bb.on("error", () => {
     if (!res.headersSent) res.writeHead(500).end();
+    finish([]);
   });
-  req.pipe(bb);
+  req2.pipe(bb);
 }
-function enqueueIngest(files, reqDir) {
-  ingestChain = ingestChain.then(() => runIngest(files, reqDir));
+function enqueueIngest(files, reqDirs) {
+  ingestChain = ingestChain.then(() => runIngest(files, reqDirs));
 }
-async function runIngest(files, reqDir) {
+async function removeDirs(dirs) {
+  await Promise.all(dirs.map((d) => fs$1.rm(d, { recursive: true, force: true }).catch(() => {
+  })));
+}
+async function runIngest(files, reqDirs) {
   if (files.length === 0) {
-    await fs$1.rm(reqDir, { recursive: true, force: true }).catch(() => {
-    });
+    await removeDirs(reqDirs);
     return;
   }
+  console.log(`[phone] importing a batch of ${files.length} file(s)`);
   try {
-    const { failures, total } = await ingestFiles(files, "copy", null, (p) => send("ingest:progress", p));
+    const { insertedIds, failures, total, duplicates } = await ingestFiles(files, "copy", null, (p) => send("ingest:progress", p));
     const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null;
-    const imported = total - failures.length;
-    const done = { total, imported, failures, logPath };
+    const imported = insertedIds.length;
+    console.log(`[phone] batch done: ${imported} imported, ${duplicates} already in library, ${failures.length} failed`);
+    const done = { total, imported, duplicates, failures, logPath };
     send("ingest:done", done);
-    send("phone:upload-done", { received: files.length, imported });
+    send("phone:upload-done", { received: files.length, imported, duplicates });
   } catch (e) {
     const failures = [{ file: files.join(", "), error: e.message ?? String(e) }];
+    console.warn(`[phone] batch failed: ${failures[0].error}`);
     const logPath = await writeImportErrorLog(failures);
-    send("ingest:done", { total: files.length, imported: 0, failures, logPath });
-    send("phone:upload-done", { received: files.length, imported: 0 });
+    send("ingest:done", { total: files.length, imported: 0, duplicates: 0, failures, logPath });
+    send("phone:upload-done", { received: files.length, imported: 0, duplicates: 0 });
   } finally {
-    await fs$1.rm(reqDir, { recursive: true, force: true }).catch(() => {
-    });
+    await removeDirs(reqDirs);
   }
 }
 let lifecycleChain = Promise.resolve();
@@ -4684,6 +4953,17 @@ async function doStart(sender) {
   return { port, token, lanIps: getLanIps() };
 }
 async function doStop() {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (pendingFiles.length || pendingDirs.length) {
+    const files = pendingFiles, dirs = pendingDirs;
+    pendingFiles = [];
+    pendingDirs = [];
+    enqueueIngest(files, dirs);
+  }
+  activeUploads = 0;
   if (server) {
     const srv = server;
     server = null;
@@ -4694,6 +4974,7 @@ async function doStop() {
   }
   port = 0;
   token = "";
+  await ingestChain;
   progressSender = null;
   if (stagingDir) {
     const dir = stagingDir;
@@ -4744,6 +5025,7 @@ function createWindow() {
     }
   });
   win.on("ready-to-show", () => win.show());
+  win.webContents.on("did-finish-load", () => win.webContents.setZoomFactor(clampUiScale(getSettings().uiScale)));
   win.webContents.setWindowOpenHandler(({ url: url2 }) => {
     electron.shell.openExternal(url2);
     return { action: "deny" };

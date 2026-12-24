@@ -8,6 +8,7 @@ import { computeFileHash, rescanLibrary } from '../ingest'
 import { syncJournalFile, backfillJournalFiles } from '../journalExport'
 import { writePhotoDate, writePhotoGPS } from '../exif'
 import type { SetDateParams, SetDateResult, SetLocationParams, SetLocationResult, RescanResult, RenameEntryResult } from '../../shared/types'
+import { noteSelfWrite } from '../sync/selfWrites'
 
 // Strip characters that are illegal or unsafe in a file name (path separators,
 // Windows-reserved chars, control chars, leading dots) so a user-typed title can
@@ -45,6 +46,8 @@ export function registerEntryHandlers(): void {
     q.listAllEntries(opts))
   ipcMain.handle('entries:listAllCount', (_, opts) =>
     q.countAllEntries(opts ?? {}))
+  ipcMain.handle('entries:listAllIds', (_, opts) =>
+    q.listAllEntryIds(opts ?? {}))
   ipcMain.handle('entries:monthBuckets', (_, opts) =>
     q.getMonthBuckets(opts))
   ipcMain.handle('entries:recentlyAdded', (_, opts) =>
@@ -53,6 +56,8 @@ export function registerEntryHandlers(): void {
     q.countRecentlyAdded(opts ?? {}))
   ipcMain.handle('entries:references', (_, entryId) =>
     q.getEntryReferences(entryId))
+  ipcMain.handle('entries:existingIds', (_, ids) =>
+    q.existingEntryIds(Array.isArray(ids) ? ids : []))
   ipcMain.handle('entries:setReferences', (_, entryId, refEntryIds) =>
     q.setEntryReferences(entryId, refEntryIds))
   ipcMain.handle('entries:referencedBy', (_, entryId) =>
@@ -112,7 +117,7 @@ export function registerEntryHandlers(): void {
     }
 
     try {
-      if (path.resolve(dest) !== path.resolve(abs)) await fs.rename(abs, dest)
+      if (path.resolve(dest) !== path.resolve(abs)) { noteSelfWrite(dest); await fs.rename(abs, dest) }
     } catch (err) {
       // Leave the DB pointing at the still-existing original; only the title moved.
       q.updateEntry(id, { title })
@@ -213,8 +218,13 @@ export function registerEntryHandlers(): void {
 
   ipcMain.handle('entries:delete', async (_, ids: number[]) => {
     const entries = (ids as number[]).map(id => q.getEntry(id)).filter(Boolean)
-    q.deleteEntries(ids)
 
+    // Remove files first and the rows last. files/ is watched (src/main/sync),
+    // and a file that appeared there in the last ~1s is still queued for the
+    // watcher's ingest, which dedupes by content_hash. While the rows exist the
+    // dedupe skips those files; once a file is trashed, ingest fails to read it.
+    // Deleting the rows first left a window where queued files came back as new
+    // "document" entries.
     const libraryPath = getLibraryPath()
     for (const entry of entries) {
       for (const key of ['thumbnail_small', 'thumbnail_medium', 'thumbnail_large'] as const) {
@@ -229,6 +239,7 @@ export function registerEntryHandlers(): void {
         try { await shell.trashItem(path.join(libraryPath, entry!.file_path)) } catch {}
       }
     }
+    q.deleteEntries(ids)
   })
 
   ipcMain.handle('entries:create', async (_, data) => {

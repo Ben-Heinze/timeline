@@ -1,6 +1,7 @@
 import { getDb } from '../index'
 import { getGroupSubtreeIds } from './groups'
-import { bucketExprSql } from './bucketing'
+import { bucketExprSql, localBucketRanges, rangeIndex } from './bucketing'
+import { plainTextFromJson } from '../../richText'
 import type { Entry, Bucket, SearchFilters, DuplicateGroup, PageParams, MonthBucket } from '../../../shared/types'
 
 // Selecting a group includes its whole subtree. Ids come from our own table,
@@ -10,6 +11,36 @@ function groupFilterSql(groupId: number): string {
 }
 
 export function getHistogram(from: number, to: number, zoomLevel: string, groupId?: number): Bucket[] {
+  const ranges = localBucketRanges(zoomLevel, from, to)
+  if (ranges) {
+    // Bucket in JS: one indexed range scan, no per-row local-time conversion.
+    const rows = getDb().prepare(`
+      SELECT timestamp, group_id, type FROM entries
+      WHERE timestamp >= :from AND timestamp < :to${groupId != null ? ` AND ${groupFilterSql(groupId)}` : ''}
+      ORDER BY timestamp
+    `).raw().all({ from, to }) as [number, number | null, string][]
+    // Rows arrive in timestamp order (index scan), so the bucket only moves
+    // forward: track it with a cursor instead of searching per row, and key the
+    // per-bucket tallies by group and type.
+    const out: Bucket[] = []
+    let i = -1, end = -Infinity
+    let tally = new Map<string, Bucket>()
+    const flush = () => { for (const b of tally.values()) out.push(b); tally = new Map() }
+    for (const [ts, gid, type] of rows) {
+      if (ts >= end) {
+        flush()
+        i = rangeIndex(ranges, ts)
+        if (i < 0) { end = -Infinity; continue }
+        end = ranges[i][1]
+      }
+      const key = gid == null ? type : type + gid
+      const b = tally.get(key)
+      if (b) b.count++
+      else tally.set(key, { bucket_start: ranges[i][0], group_id: gid, type: type as Bucket['type'], count: 1 })
+    }
+    flush()
+    return out
+  }
   const bucketExpr = bucketExprSql(zoomLevel)
 
   const sql = `
@@ -57,8 +88,11 @@ export function getEntry(id: number): Entry | null {
 }
 
 export function updateEntry(id: number, patch: Partial<Omit<Entry, 'id'>>): void {
-  const fields = Object.keys(patch).map(k => `${k} = @${k}`).join(', ')
-  getDb().prepare(`UPDATE entries SET ${fields} WHERE id = @id`).run({ ...patch, id })
+  // Keep the searchable plain_text in step with the journal body.
+  const row: Record<string, unknown> = { ...patch }
+  if (patch.rich_text_json !== undefined) row.plain_text = plainTextFromJson(patch.rich_text_json)
+  const fields = Object.keys(row).map(k => `${k} = @${k}`).join(', ')
+  getDb().prepare(`UPDATE entries SET ${fields} WHERE id = @id`).run({ ...row, id })
 }
 
 export function deleteEntries(ids: number[]): void {
@@ -67,69 +101,122 @@ export function deleteEntries(ids: number[]): void {
   getDb().prepare(`DELETE FROM entries WHERE id IN (${placeholders})`).run(...ids)
 }
 
-export function listAllEntries(opts: {
-  groupId?: number
+// Shared FROM/WHERE for the Files view: optional group scope plus the same
+// search filters the search bar produces, so the listing, its count and its
+// month headers always agree on which entries are in view.
+interface ListScope { groupId?: number; filters?: SearchFilters | null }
+
+function buildListScopeSql(opts: ListScope): { fromSql: string; whereSql: string; params: Record<string, unknown>; groupSql: string } {
+  const f = buildSearchFilterSql(opts.filters ?? {})
+  const clauses: string[] = []
+  if (f.whereSql) clauses.push(f.whereSql.replace(/^WHERE /, ''))
+  if (opts.groupId != null) clauses.push(`e.${groupFilterSql(opts.groupId)}`)
+  return {
+    fromSql: `entries e LEFT JOIN groups g ON g.id = e.group_id ${f.tagJoin}`,
+    whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
+    params: f.params,
+    // The tag-filter join can yield one row per matching tag; collapse those.
+    // Left off otherwise so the plain listing keeps using the timestamp index.
+    groupSql: f.tagJoin ? 'GROUP BY e.id' : '',
+  }
+}
+
+export function listAllEntries(opts: ListScope & {
   sortBy: 'date' | 'title' | 'type' | 'tag'
   sortDir: 'asc' | 'desc'
-} & PageParams): Entry[] {
+} & Partial<PageParams>): Entry[] {
   const dir = opts.sortDir === 'asc' ? 'ASC' : 'DESC'
-  const where = opts.groupId != null ? `WHERE e.${groupFilterSql(opts.groupId)}` : ''
+  const { fromSql, whereSql, params, groupSql } = buildListScopeSql(opts)
   // Pagination is optional: callers that omit limit/offset (or pass a non-number)
   // get the full result set. Binding an undefined @limit would otherwise make
   // SQLite throw "datatype mismatch", so only add the clause when we have a real
   // page to request.
   const paginated = Number.isFinite(opts.limit as number) && Number.isFinite(opts.offset as number)
   const pageSql = paginated ? 'LIMIT @limit OFFSET @offset' : ''
-  const params: Record<string, unknown> = paginated ? { limit: opts.limit, offset: opts.offset } : {}
+  if (paginated) { params.limit = opts.limit; params.offset = opts.offset }
+  // Pages also carry each entry's tag names, alphabetical, for the list view's
+  // Tags column (one indexed lookup per row on the page; skipped for full fetches).
+  const tagNamesSql = paginated
+    ? `, (SELECT group_concat(name, ', ') FROM (SELECT t.name FROM entry_tags x JOIN tags t ON t.id = x.tag_id WHERE x.entry_id = e.id ORDER BY t.name)) AS tag_names`
+    : ''
 
   if (opts.sortBy === 'tag') {
-    // Sort by the alphabetically-first tag on each entry; entries with no tags always go last
+    // Sort by the alphabetically-first tag on each entry; entries with no tags always go last.
+    // Aliases differ from the tag *filter* join (et/gt) so both can coexist.
     return getDb().prepare(`
-      SELECT e.*
-      FROM entries e
-      LEFT JOIN entry_tags et ON et.entry_id = e.id
-      LEFT JOIN tags t ON t.id = et.tag_id
-      ${where}
+      SELECT e.*${tagNamesSql}
+      FROM ${fromSql}
+      LEFT JOIN entry_tags sort_et ON sort_et.entry_id = e.id
+      LEFT JOIN tags sort_t ON sort_t.id = sort_et.tag_id
+      ${whereSql}
       GROUP BY e.id
       ORDER BY
-        CASE WHEN MIN(t.name) IS NULL THEN 1 ELSE 0 END ASC,
-        MIN(t.name) ${dir},
-        e.timestamp DESC
+        CASE WHEN MIN(sort_t.name) IS NULL THEN 1 ELSE 0 END ASC,
+        MIN(sort_t.name) ${dir},
+        e.timestamp DESC, e.id DESC
       ${pageSql}
     `).all(params) as Entry[]
   }
 
-  const col = opts.sortBy === 'date' ? 'timestamp' : opts.sortBy === 'title' ? 'title' : 'type'
-  const tie = opts.sortBy === 'date' ? '' : ', timestamp DESC'
-  const simpleWhere = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : ''
+  const col = opts.sortBy === 'date' ? 'e.timestamp' : opts.sortBy === 'title' ? 'e.title' : 'e.type'
+  // Ties: same title/type newest first; descending is exactly ascending reversed.
+  // Each order matches an index (schema.ts), so deep pages cost what the first does.
+  // The id tie-breaker keeps page boundaries stable between offset queries.
+  const order = opts.sortBy === 'date'
+    ? `e.timestamp ${dir}, e.id ${dir}`
+    : dir === 'ASC' ? `${col} ASC, e.timestamp DESC, e.id ASC` : `${col} DESC, e.timestamp ASC, e.id DESC`
   return getDb().prepare(`
-    SELECT * FROM entries
-    ${simpleWhere}
-    ORDER BY ${col} ${dir}${tie}
+    SELECT e.*${tagNamesSql} FROM ${fromSql}
+    ${whereSql}
+    ${groupSql}
+    ORDER BY ${order}
     ${pageSql}
   `).all(params) as Entry[]
 }
 
-export function countAllEntries(opts: { groupId?: number }): number {
-  const where = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : ''
-  const row = getDb().prepare(`SELECT COUNT(*) AS count FROM entries ${where}`).get() as { count: number }
+// Every id in scope, for Select → All: ids only, in no particular order.
+export function listAllEntryIds(opts: ListScope): number[] {
+  const { fromSql, whereSql, params } = buildListScopeSql(opts)
+  return getDb().prepare(`SELECT DISTINCT e.id FROM ${fromSql} ${whereSql}`).pluck().all(params) as number[]
+}
+
+export function countAllEntries(opts: ListScope): number {
+  const { fromSql, whereSql, params } = buildListScopeSql(opts)
+  const row = getDb().prepare(`SELECT COUNT(DISTINCT e.id) AS count FROM ${fromSql} ${whereSql}`).get(params) as { count: number }
   return row.count
 }
 
 // Header/row skeleton for the Files view's date sort: how many entries fall in each
 // calendar month, without fetching the entries themselves. Same bucket convention as
 // the timeline histogram, so "July 2026" here means the same span it means there.
-export function getMonthBuckets(opts: { groupId?: number; sortDir: 'asc' | 'desc' }): MonthBucket[] {
+export function getMonthBuckets(opts: ListScope & { sortDir: 'asc' | 'desc' }): MonthBucket[] {
   const dir = opts.sortDir === 'asc' ? 'ASC' : 'DESC'
-  const where = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : ''
-  const bucketExpr = bucketExprSql('month')
+  const { fromSql, whereSql, params } = buildListScopeSql(opts)
+  const extent = getDataExtent()
+  if (!extent) return []
+  const ranges = localBucketRanges('month', extent.min, extent.max + 1)
+  if (ranges) {
+    // Bucket in JS (see getHistogram): the filters pick the rows, the ranges the months.
+    const stamps = getDb().prepare(`
+      SELECT DISTINCT e.id, e.timestamp FROM ${fromSql} ${whereSql}
+    `).raw().all(params) as [number, number][]
+    const counts = new Array<number>(ranges.length).fill(0)
+    for (const [, ts] of stamps) {
+      const i = rangeIndex(ranges, ts)
+      if (i >= 0) counts[i]++
+    }
+    const out: MonthBucket[] = []
+    counts.forEach((count, i) => { if (count > 0) out.push({ bucketStart: ranges[i][0], count }) })
+    return opts.sortDir === 'asc' ? out : out.reverse()
+  }
+  const bucketExpr = bucketExprSql('month', 'e.timestamp')
   const rows = getDb().prepare(`
-    SELECT ${bucketExpr} AS bucket_start, COUNT(*) AS count
-    FROM entries
-    ${where}
+    SELECT ${bucketExpr} AS bucket_start, COUNT(DISTINCT e.id) AS count
+    FROM ${fromSql}
+    ${whereSql}
     GROUP BY bucket_start
     ORDER BY bucket_start ${dir}
-  `).all() as { bucket_start: number; count: number }[]
+  `).all(params) as { bucket_start: number; count: number }[]
   return rows.map(r => ({ bucketStart: r.bucket_start, count: r.count }))
 }
 
@@ -171,12 +258,22 @@ export function getEntryReferences(entryId: number): Entry[] {
   `).all(entryId) as Entry[]
 }
 
+/** The subset of ids that are still in the library. */
+export function existingEntryIds(ids: number[]): number[] {
+  const clean = [...new Set(ids)].filter(Number.isInteger)
+  if (clean.length === 0) return []
+  return getDb().prepare(`SELECT id FROM entries WHERE id IN (${clean.map(() => '?').join(', ')})`).pluck().all(...clean) as number[]
+}
+
 export function setEntryReferences(entryId: number, refEntryIds: number[]): Entry[] {
   const db = getDb()
   const ids = refEntryIds.filter(id => id !== entryId)
   db.transaction(() => {
     db.prepare('DELETE FROM entry_references WHERE entry_id = ?').run(entryId)
-    const ins = db.prepare('INSERT OR IGNORE INTO entry_references (entry_id, ref_entry_id) VALUES (?, ?)')
+    // Only ids that still exist: a journal can hold a chip for a since-deleted
+    // file, and a foreign-key failure (which OR IGNORE doesn't cover) would
+    // otherwise abort the whole save.
+    const ins = db.prepare('INSERT OR IGNORE INTO entry_references (entry_id, ref_entry_id) SELECT ?, id FROM entries WHERE id = ?')
     for (const id of ids) ins.run(entryId, id)
   })()
   return getEntryReferences(entryId)
@@ -192,17 +289,47 @@ export function getEntryReferencedBy(entryId: number): Entry[] {
   `).all(entryId) as Entry[]
 }
 
+// A LIKE pattern matching `text` anywhere, with % and _ taken literally.
+// Pair with ESCAPE '\'.
+function likeContains(text: string): string {
+  return `%${text.replace(/[\\%_]/g, '\\$&')}%`
+}
+
+// Copied files are stored as "files/<folders>/<name>"; search what the user
+// imported, not the library's own top folder.
+const SEARCHABLE_PATH_SQL = `(CASE WHEN e.file_path LIKE 'files/%' THEN substr(e.file_path, 7) ELSE e.file_path END)`
+
+// Every group carrying one of these tags, plus all of their descendants.
+function groupsTaggedWithin(tagIds: number[]): number[] {
+  const ids = tagIds.map(Number).filter(Number.isInteger)
+  if (!ids.length) return []
+  const rows = getDb().prepare(`
+    WITH RECURSIVE t(id) AS (
+      SELECT group_id FROM group_tags WHERE tag_id IN (${ids.map(() => '?').join(', ')})
+      UNION
+      SELECT g.id FROM groups g JOIN t ON g.parent_id = t.id
+    )
+    SELECT id FROM t
+  `).raw().all(...ids) as [number][]
+  return rows.map(r => r[0])
+}
+
 function buildSearchFilterSql(filters: SearchFilters): { whereSql: string; tagJoin: string; params: Record<string, unknown> } {
   const where: string[] = []
   const params: Record<string, unknown> = {}
 
   if (filters.text && filters.text.trim()) {
-    where.push('(e.title LIKE @text OR e.file_path LIKE @text OR e.rich_text_json LIKE @text OR g.name LIKE @text)')
-    params.text = `%${filters.text.trim()}%`
+    // Journals are matched on their plain text, never their stored JSON or the
+    // .txt mirror's path; other entries on their path minus the library's own
+    // "files/" prefix, which every copied file shares.
+    where.push(`(e.title LIKE @text ESCAPE '\\' OR e.plain_text LIKE @text ESCAPE '\\'
+      OR (e.type != 'journal' AND ${SEARCHABLE_PATH_SQL} LIKE @text ESCAPE '\\')
+      OR g.name LIKE @text ESCAPE '\\')`)
+    params.text = likeContains(filters.text.trim())
   }
   if (filters.fileName && filters.fileName.trim()) {
-    where.push('e.file_path LIKE @fileName')
-    params.fileName = `%${filters.fileName.trim()}%`
+    where.push(`${SEARCHABLE_PATH_SQL} LIKE @fileName ESCAPE '\\'`)
+    params.fileName = likeContains(filters.fileName.trim())
   }
   if (filters.types && filters.types.length > 0) {
     const keys = filters.types.map((_, i) => `@type${i}`)
@@ -224,9 +351,13 @@ function buildSearchFilterSql(filters: SearchFilters): { whereSql: string; tagJo
     filters.tagIds.forEach((id, i) => { params[`tag${i}`] = id })
     tagJoin = `
       LEFT JOIN entry_tags et ON et.entry_id = e.id AND et.tag_id IN (${keys.join(', ')})
-      LEFT JOIN group_tags gt ON gt.group_id = e.group_id AND gt.tag_id IN (${keys.join(', ')})
     `
-    where.push('(et.tag_id IS NOT NULL OR gt.tag_id IS NOT NULL)')
+    // A tag on a group applies to everything under it, subgroups included —
+    // the same way choosing a group shows its whole subtree.
+    const groupIds = groupsTaggedWithin(filters.tagIds)
+    where.push(groupIds.length
+      ? `(et.tag_id IS NOT NULL OR e.group_id IN (${groupIds.join(', ')}))`
+      : 'et.tag_id IS NOT NULL')
   }
 
   return { whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '', tagJoin, params }
@@ -264,13 +395,13 @@ export function insertEntry(entry: Omit<Entry, 'id'>): number {
   const result = getDb().prepare(`
     INSERT INTO entries
       (type, timestamp, title, file_path, thumbnail_small, thumbnail_medium,
-       thumbnail_large, duration_seconds, rich_text_json, group_id, needs_date_review,
+       thumbnail_large, duration_seconds, rich_text_json, plain_text, group_id, needs_date_review,
        is_missing, content_hash, original_file_name, import_mode, volume_id, latitude, longitude, gps_scanned, created_at)
     VALUES
       (@type, @timestamp, @title, @file_path, @thumbnail_small, @thumbnail_medium,
-       @thumbnail_large, @duration_seconds, @rich_text_json, @group_id, @needs_date_review,
+       @thumbnail_large, @duration_seconds, @rich_text_json, @plain_text, @group_id, @needs_date_review,
        @is_missing, @content_hash, @original_file_name, @import_mode, @volume_id, @latitude, @longitude, @gps_scanned, @created_at)
-  `).run(entry)
+  `).run({ ...entry, plain_text: plainTextFromJson(entry.rich_text_json) })
   return result.lastInsertRowid as number
 }
 

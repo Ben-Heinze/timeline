@@ -3,7 +3,7 @@ import path from 'path'
 import crypto from 'crypto'
 import { spawn, spawnSync } from 'child_process'
 import ffmpegStatic from 'ffmpeg-static'
-import sharp from 'sharp'
+import sharp from '../sharp'
 import exifr from 'exifr'
 import { getFilesPath, getLibraryPath, getThumbnailPath } from '../library'
 import { insertEntry, findEntryByHash, updateEntry, getUnscannedGpsPhotos, getEntriesNeedingBackfill } from '../db/queries/entries'
@@ -13,6 +13,7 @@ import { getMountPathForSerial } from '../volumes'
 import { resolveEntryAbsolutePath } from '../volumes/paths'
 import { extractRawPreview, readRawMetadata, readVideoMetadata } from '../exif'
 import type { Entry, EntryType, IngestProgressEvent, IngestFailure, RescanProgressEvent, RescanResult } from '../../shared/types'
+import { noteSelfWrite } from '../sync/selfWrites'
 
 /** Current mount path for a volume id, or null if unknown/not connected. */
 function mountPathForVolumeId(volumeId: number): string | null {
@@ -228,6 +229,7 @@ export async function copyWithUniqueName(sourcePath: string, destDir: string, fi
   for (let n = 1; ; n++) {
     const destName = n === 1 ? fileName : `${stem} (${n})${ext}`
     try {
+      noteSelfWrite(path.join(destDir, destName))
       await fs.copyFile(sourcePath, path.join(destDir, destName), fs.constants.COPYFILE_EXCL)
       return destName
     } catch (err) {
@@ -547,6 +549,7 @@ export interface IngestResult {
   insertedIds: number[]
   failures: IngestFailure[]
   total: number
+  duplicates: number
 }
 
 export async function ingestFiles(
@@ -557,11 +560,12 @@ export async function ingestFiles(
 ): Promise<IngestResult> {
   const files = await expandPaths(filePaths)
   const total = files.length
-  if (total === 0) return { insertedIds: [], failures: [], total: 0 }
+  if (total === 0) return { insertedIds: [], failures: [], total: 0, duplicates: 0 }
 
   let nextIndex = 0
   let completed = 0
   const insertedIds: number[] = []
+  let duplicates = 0
   const failures: IngestFailure[] = []
 
   onProgress({ total, completed: 0, current: path.basename(files[0].filePath) })
@@ -576,6 +580,7 @@ export async function ingestFiles(
       try {
         const result = await ingestOne(src, relDir, groupPath, mode, volumeId)
         if (result.id != null) insertedIds.push(result.id)
+        else if (result.skipped) duplicates++
       } catch (e) {
         error = (e as Error).message ?? String(e)
         failures.push({ file: src, error })
@@ -587,5 +592,5 @@ export async function ingestFiles(
 
   const workers = Array.from({ length: Math.min(CONCURRENCY, total) }, worker)
   await Promise.all(workers)
-  return { insertedIds, failures, total }
+  return { insertedIds, failures, total, duplicates }
 }

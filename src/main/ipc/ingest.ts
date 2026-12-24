@@ -59,7 +59,7 @@ export function registerIngestHandlers(): void {
       if (!sender.isDestroyed()) sender.send(channel, data)
     }
     try {
-      const { insertedIds, failures, total } = await ingestFiles(filePaths, 'copy', null, (progress: IngestProgressEvent) => {
+      const { insertedIds, failures, total, duplicates } = await ingestFiles(filePaths, 'copy', null, (progress: IngestProgressEvent) => {
         send('ingest:progress', progress)
       })
       if (tagNames.length > 0 && insertedIds.length > 0) {
@@ -67,13 +67,13 @@ export function registerIngestHandlers(): void {
       }
       if (total === 0) return
       const logPath = failures.length > 0 ? await writeImportErrorLog(failures) : null
-      const done: IngestDoneEvent = { total, imported: total - failures.length, failures, logPath }
+      const done: IngestDoneEvent = { total, imported: insertedIds.length, duplicates, failures, logPath }
       send('ingest:done', done)
     } catch (e) {
       // Import aborted before per-file processing (e.g. a path failed to stat)
       const failures: IngestFailure[] = [{ file: filePaths.join(', '), error: (e as Error).message ?? String(e) }]
       const logPath = await writeImportErrorLog(failures)
-      const done: IngestDoneEvent = { total: filePaths.length, imported: 0, failures, logPath }
+      const done: IngestDoneEvent = { total: filePaths.length, imported: 0, duplicates: 0, failures, logPath }
       send('ingest:done', done)
     }
   })

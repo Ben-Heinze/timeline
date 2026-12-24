@@ -5,6 +5,9 @@ import { useStore } from '../store/useStore'
 import type { Entry } from '../../shared/types'
 import { Thumb } from './entryDisplay'
 import ReferencePickerModal from './ReferencePickerModal'
+import { EntryRef, PeopleHighlight, MissingRefs, refreshPeopleHighlight, entryRefIds } from './journalExtensions'
+import { useMissingRefs } from './useMissingRefs'
+import { usePeopleNames } from './usePeopleNames'
 
 function toDatetimeLocal(ms: number): string {
   const d = new Date(ms)
@@ -45,6 +48,13 @@ export default function JournalModal() {
   const [saving, setSaving] = useState(false)
   const [referencedEntries, setReferencedEntries] = useState<Entry[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
+  // 'insert' puts the picked files into the text as chips; 'list' only adds them
+  // to the references row.
+  const [pickerMode, setPickerMode] = useState<'list' | 'insert'>('list')
+  const openInsertPicker = useCallback(() => { setPickerMode('insert'); setPickerOpen(true) }, [])
+  const openInsertRef = useRef(openInsertPicker)
+  openInsertRef.current = openInsertPicker
+  const { peopleRef, version: peopleVersion } = usePeopleNames()
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false)
 
   const isEdit = !!journalEditEntry
@@ -53,10 +63,29 @@ export default function JournalModal() {
     title: string; dateStr: string; groupId: number | null; contentJSON: string; refIds: string
   } | null>(null)
 
+  const missingRef = useRef<Set<number>>(new Set())
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [
+      StarterKit,
+      EntryRef.configure({ onTrigger: () => openInsertRef.current() }),
+      PeopleHighlight.configure({ getPeople: () => peopleRef.current }),
+      MissingRefs.configure({ getMissing: () => missingRef.current }),
+    ],
     content: '',
   })
+  useEffect(() => { refreshPeopleHighlight(editor) }, [editor, peopleVersion])
+  useMissingRefs(editor, missingRef, journalModalOpen ? (journalEditEntry?.id ?? 'new') : null)
+
+  // Clear the form on close, so reopening never shows (or dirty-checks
+  // against) the last session's discarded draft before the init below runs.
+  useEffect(() => {
+    if (journalModalOpen) return
+    initialSnapshotRef.current = null
+    setTitle('')
+    setGroupId(null)
+    setReferencedEntries([])
+    setConfirmDiscardOpen(false)
+  }, [journalModalOpen])
 
   useEffect(() => {
     if (!journalModalOpen || !editor) return
@@ -124,7 +153,10 @@ export default function JournalModal() {
           group_id: groupId,
         })
       }
-      await window.api.entries.setReferences(entryId, referencedEntries.map(e => e.id))
+      // Files mentioned in the text count as references too, so they show under
+      // "Files" and in each file's "Referenced In".
+      const refIds = [...new Set([...referencedEntries.map(e => e.id), ...entryRefIds(editor.getJSON())])]
+      await window.api.entries.setReferences(entryId, refIds)
       bumpRefreshKey()
       closeJournalModal()
     } finally {
@@ -280,6 +312,8 @@ export default function JournalModal() {
             <span style={{ width: 1, background: 'var(--border)', margin: '2px 4px', alignSelf: 'stretch' }} />
             <TBtn active={editor.isActive('blockquote')} onPress={() => editor.chain().focus().toggleBlockquote().run()} title="Blockquote">"</TBtn>
             <TBtn active={editor.isActive('code')} onPress={() => editor.chain().focus().toggleCode().run()} title="Inline code">`</TBtn>
+            <span style={{ width: 1, background: 'var(--border)', margin: '2px 4px', alignSelf: 'stretch' }} />
+            <TBtn active={false} onPress={openInsertPicker} title="Insert a file into the text (or type [[)">📎 File</TBtn>
             <span style={{ flex: 1 }} />
             <TBtn active={false} onPress={() => editor.chain().focus().undo().run()} title="Undo">↩</TBtn>
             <TBtn active={false} onPress={() => editor.chain().focus().redo().run()} title="Redo">↪</TBtn>
@@ -326,10 +360,19 @@ export default function JournalModal() {
         <ReferencePickerModal
           excludeIds={new Set([
             ...(journalEditEntry ? [journalEditEntry.id] : []),
-            ...referencedEntries.map(e => e.id),
+            ...(pickerMode === 'list' ? referencedEntries.map(e => e.id) : []),
           ])}
-          onAdd={added => setReferencedEntries(prev => [...prev, ...added])}
-          onClose={() => setPickerOpen(false)}
+          onAdd={added => {
+            setReferencedEntries(prev => [...prev, ...added.filter(a => !prev.some(p => p.id === a.id))])
+            if (pickerMode === 'insert' && editor) {
+              const chips = added.flatMap(e => [
+                { type: 'entryRef', attrs: { id: e.id, title: e.title ?? e.original_file_name ?? e.type, type: e.type } },
+                { type: 'text', text: ' ' },
+              ])
+              editor.chain().focus().insertContent(chips).run()
+            }
+          }}
+          onClose={() => { setPickerOpen(false); setPickerMode('list') }}
         />
       )}
 

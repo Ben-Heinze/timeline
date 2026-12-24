@@ -14,6 +14,7 @@ import {
 import { ingestFiles, backfillGps } from '../ingest'
 import { refreshVolumes } from '../volumes'
 import { resolveEntryAbsolutePath } from '../volumes/paths'
+import { isSelfWrite } from './selfWrites'
 import type { SyncProgressEvent, DuplicateGroup } from '../../shared/types'
 
 let isSyncing = false
@@ -201,9 +202,12 @@ export function startWatcher(): void {
     persistent: true,
     depth: 99,
     awaitWriteFinish: { stabilityThreshold: 1000, pollInterval: 500 },
+    // Skip files the app wrote itself (see selfWrites.ts).
+    ignored: (p: string) => isSelfWrite(p),
   })
 
   watcher.on('add', async (filePath) => {
+    if (isSelfWrite(filePath)) return
     const wins = BrowserWindow.getAllWindows()
     let mode: 'copy' | 'reference' = 'copy'
     let volumeId: number | null = null

@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import { plainTextFromJson } from '../richText'
 
 export function initSchema(db: Database.Database): void {
   db.exec(`
@@ -33,7 +34,9 @@ export function initSchema(db: Database.Database): void {
       created_at        INTEGER NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS idx_entries_timestamp ON entries(timestamp);
+    -- timestamp first for range scans; group_id and type make it covering for the
+    -- timeline histogram (getHistogram), which reads only those three columns.
+    CREATE INDEX IF NOT EXISTS idx_entries_ts_group_type ON entries(timestamp, group_id, type);
     CREATE INDEX IF NOT EXISTS idx_entries_group_id  ON entries(group_id);
     CREATE INDEX IF NOT EXISTS idx_entries_group_timestamp ON entries(group_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_entries_created_at ON entries(created_at);
@@ -197,6 +200,24 @@ function applyMigrations(db: Database.Database): void {
   if (!entryCols.has('longitude'))    db.exec(`ALTER TABLE entries ADD COLUMN longitude REAL`)
   if (!entryCols.has('gps_scanned'))  db.exec(`ALTER TABLE entries ADD COLUMN gps_scanned INTEGER NOT NULL DEFAULT 0`)
   if (!entryCols.has('volume_id'))    db.exec(`ALTER TABLE entries ADD COLUMN volume_id INTEGER REFERENCES volumes(id) ON DELETE SET NULL`)
+  // Searchable text of a journal's rich_text_json. Search used to LIKE the raw
+  // JSON, so words like "paragraph" or "content" matched every journal.
+  if (!entryCols.has('plain_text')) {
+    db.exec(`ALTER TABLE entries ADD COLUMN plain_text TEXT`)
+    const rows = db.prepare(`SELECT id, rich_text_json FROM entries WHERE rich_text_json IS NOT NULL`).all() as { id: number; rich_text_json: string }[]
+    const set = db.prepare(`UPDATE entries SET plain_text = ? WHERE id = ?`)
+    db.transaction(() => { for (const r of rows) set.run(plainTextFromJson(r.rich_text_json), r.id) })()
+  }
+  // Indexes that match the Files tab's sort orders exactly, so a page anywhere in
+  // the list reads only its own rows (LIMIT/OFFSET walks the index, not the table).
+  // The date order breaks ties by id, which idx_entries_ts_group_type can't give
+  // (group_id and type sit between timestamp and the rowid); without this index
+  // the last of 50,000 entries took ~50ms against ~5ms for the first page.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_timestamp ON entries(timestamp)`)
+  // Title and type: same title/type newest first, and the descending sort is the
+  // ascending one reversed, so one index serves both directions.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_title_ts ON entries(title, timestamp DESC)`)
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_type_ts ON entries(type, timestamp DESC)`)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)`)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_volume_id ON entries(volume_id)`)
 

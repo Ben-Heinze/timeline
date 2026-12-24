@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { useStore } from '../store/useStore'
 import type { Group, LifeEvent } from '../../shared/types'
 import EventsPanel from './EventsPanel'
+import { swallowTapAftermath } from './usePress'
 
 const MS_DAY = 86_400_000
 
@@ -34,7 +35,7 @@ function textColor(count: number, effectiveMax: number, scale: 'log' | 'linear')
 
 type DateRangeGroup = Pick<Group, 'date_from' | 'date_to' | 'color' | 'name'>
 
-function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onMonthClick, cellSize = 22 }: {
+function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onDayPointerDown, onMonthClick, cellSize = 22, touch = false }: {
   year: number
   month: number
   countMap: Map<string, number>
@@ -47,7 +48,9 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
   onDayMouseDown: (ts: number, e: React.MouseEvent) => void
   onDayMouseEnter: (ts: number) => void
   onMonthClick?: () => void
+  onDayPointerDown?: (ts: number, e: React.PointerEvent) => void
   cellSize?: number
+  touch?: boolean   // touch mode: day text at least 12px
 }) {
   const daysInMonth = new Date(year, month + 1, 0).getDate()
   const startDOW    = new Date(year, month, 1).getDay()
@@ -56,10 +59,10 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
   for (let i = 0; i < startDOW; i++) cells.push(null)
   for (let d = 1; d <= daysInMonth; d++) cells.push(d)
 
-  const isExpanded = cellSize > 30
-  const dayFont = isExpanded ? Math.round(cellSize * 0.22) : 9
-  const dowFont = isExpanded ? Math.round(cellSize * 0.18) : 9
-  const dowH    = isExpanded ? Math.round(cellSize * 0.3) : 14
+  const isExpanded = cellSize > 60   // the zoomed-in month (100); touch mode uses 36
+  const dayFont = isExpanded ? Math.round(cellSize * 0.22) : touch ? 12 : 9
+  const dowFont = isExpanded ? Math.round(cellSize * 0.18) : touch ? 12 : 9
+  const dowH    = isExpanded ? Math.round(cellSize * 0.3) : touch ? 20 : 14
   const gap     = isExpanded ? Math.max(4, Math.round(cellSize * 0.06)) : 2
   const radius  = isExpanded ? Math.max(6, Math.round(cellSize * 0.08)) : 3
 
@@ -76,7 +79,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
           title={onMonthClick ? `View ${MONTH_NAMES[month]} in full` : undefined}
         >
           {MONTH_NAMES[month]}
-          {onMonthClick && <span style={{ fontSize: 9, color: 'var(--text-4)' }}>↗</span>}
+          {onMonthClick && <span style={{ fontSize: touch ? 12 : 9, color: 'var(--text-4)' }}>↗</span>}
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap }}>
@@ -107,6 +110,8 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
               key={i}
               onClick={() => onDayClick(dayTs)}
               onMouseDown={e => onDayMouseDown(dayTs, e)}
+              onPointerDown={e => onDayPointerDown?.(dayTs, e)}
+              data-day-ts={dayTs}
               onMouseEnter={() => onDayMouseEnter(dayTs)}
               title={rangeForDay
                 ? `${key}: ${count} entr${count === 1 ? 'y' : 'ies'} · ${rangeForDay.title}`
@@ -140,6 +145,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
 
 export default function CalendarHeatmap() {
   const { selectedGroupId, refreshKey, setSelectedPeriod, groups, events, openEventModal, settings } = useStore()
+  const touch = !!settings?.touchMode
   const [year, setYear]         = useState(new Date().getFullYear())
   const [countMap, setCM]       = useState(new Map<string, number>())
   const [dataMax, setMax]       = useState(0)
@@ -179,10 +185,9 @@ export default function CalendarHeatmap() {
     })
   }, [year, selectedGroupId, refreshKey])
 
-  // Global mouseup: finalize range selection
-  useEffect(() => {
-    const handleMouseUp = () => {
-      if (!isSelectingRef.current || selStartRef.current === null) return
+  // End of a drag across days (mouse up, or finger lifted): open the event dialog.
+  const finishSelection = useCallback(() => {
+    if (!isSelectingRef.current || selStartRef.current === null) return
       isSelectingRef.current = false
       const start = selStartRef.current
       const end   = selEndRef.current ?? start
@@ -195,10 +200,71 @@ export default function CalendarHeatmap() {
       selStartRef.current = null
       selEndRef.current   = null
       setSelRange(null)
-    }
-    window.addEventListener('mouseup', handleMouseUp)
-    return () => window.removeEventListener('mouseup', handleMouseUp)
   }, [openEventModal])
+
+  // Global mouseup: finalize range selection
+  useEffect(() => {
+    window.addEventListener('mouseup', finishSelection)
+    return () => window.removeEventListener('mouseup', finishSelection)
+  }, [finishSelection])
+
+  // Touch: press and hold a day to start a range, then drag across days. A
+  // quick swipe still scrolls and a tap still opens the day.
+  const handleDayPointerDown = useCallback((ts: number, e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch') return
+    const x0 = e.clientX, y0 = e.clientY
+    let started = false
+    const stopWaiting = () => {
+      clearTimeout(timer)
+      window.removeEventListener('pointermove', onEarlyMove)
+      window.removeEventListener('pointerup', onEarlyEnd)
+      window.removeEventListener('pointercancel', onEarlyEnd)
+    }
+    // Before the hold fires, lifting or scrolling ends it. After, the browser may
+    // cancel the pointer when the finger moves, so the drag runs on touch events.
+    const onEarlyEnd = () => { if (!started) stopWaiting() }
+    const cleanup = () => {
+      stopWaiting()
+      window.removeEventListener('touchmove', onTouchMove)
+      window.removeEventListener('touchend', onTouchEnd)
+      window.removeEventListener('touchcancel', onTouchEnd)
+    }
+    const onEarlyMove = (ev: PointerEvent) => {
+      if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) stopWaiting()   // a scroll, not a hold
+    }
+    const onTouchMove = (ev: TouchEvent) => {
+      ev.preventDefault()   // the finger is selecting days now, not scrolling
+      const touchPt = ev.touches[0]
+      const el = touchPt && (document.elementFromPoint(touchPt.clientX, touchPt.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-day-ts]')
+      if (el) handleDayMouseEnter(Number(el.dataset.dayTs))
+    }
+    const onTouchEnd = () => {
+      cleanup()
+      swallowTapAftermath()   // the lift's compat mousedown/click must not restart or open a day
+      if (selEndRef.current === selStartRef.current) {
+        // Held but never moved: a one-day event.
+        if (selStartRef.current !== null) { didSelectRef.current = true; openEventModal(null, [selStartRef.current, selStartRef.current + MS_DAY]) }
+        isSelectingRef.current = false; selStartRef.current = null; selEndRef.current = null; setSelRange(null)
+        return
+      }
+      finishSelection()
+    }
+    const timer = setTimeout(() => {
+      started = true
+      stopWaiting()
+      selStartRef.current = ts
+      selEndRef.current = ts
+      isSelectingRef.current = true
+      didSelectRef.current = false
+      setSelRange([ts, ts])
+      window.addEventListener('touchmove', onTouchMove, { passive: false })
+      window.addEventListener('touchend', onTouchEnd)
+      window.addEventListener('touchcancel', onTouchEnd)
+    }, 450)
+    window.addEventListener('pointermove', onEarlyMove)
+    window.addEventListener('pointerup', onEarlyEnd)
+    window.addEventListener('pointercancel', onEarlyEnd)
+  }, [finishSelection, openEventModal])
 
   const handleDayMouseDown = useCallback((ts: number, e: React.MouseEvent) => {
     e.preventDefault()
@@ -289,6 +355,7 @@ export default function CalendarHeatmap() {
                 onDayClick={handleDayClick}
                 onDayMouseDown={handleDayMouseDown}
                 onDayMouseEnter={handleDayMouseEnter}
+            onDayPointerDown={handleDayPointerDown}
                 cellSize={100}
               />
             </div>
@@ -317,7 +384,7 @@ export default function CalendarHeatmap() {
           {totalYear > 0 ? `${totalYear} entr${totalYear === 1 ? 'y' : 'ies'} this year` : 'No entries this year'}
         </span>
         <span style={{ fontSize: 12, color: 'var(--text-4)' }}>
-          · drag across days to create an event
+          {touch ? '· hold a day, then drag across days to create an event' : '· drag across days to create an event'}
         </span>
         <div style={{ flex: 1 }} />
         {/* Event and date-range group legend */}
@@ -326,34 +393,36 @@ export default function CalendarHeatmap() {
             {yearEvents.map(ev => (
               <div key={`e${ev.id}`} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <div style={{ width: 10, height: 10, borderRadius: 2, background: ev.color }} />
-                <span style={{ fontSize: 10, color: 'var(--text-2)' }}>{ev.title}</span>
+                <span style={{ fontSize: touch ? 12 : 10, color: 'var(--text-2)' }}>{ev.title}</span>
               </div>
             ))}
             {dateRangeGroups.map(g => (
               <div key={g.name} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <div style={{ width: 10, height: 10, borderRadius: 2, background: g.color }} />
-                <span style={{ fontSize: 10, color: 'var(--text-2)' }}>{g.name}</span>
+                <span style={{ fontSize: touch ? 12 : 10, color: 'var(--text-2)' }}>{g.name}</span>
               </div>
             ))}
           </div>
         )}
         {/* Heatmap legend */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <span style={{ fontSize: 10, color: 'var(--text-4)' }}>Less</span>
+          <span style={{ fontSize: touch ? 12 : 10, color: 'var(--text-4)' }}>Less</span>
           {legendFs.map((f, i) => (
             <div
               key={i}
               style={{ width: 14, height: 14, borderRadius: 3, background: heatColorFromF(f) }}
             />
           ))}
-          <span style={{ fontSize: 10, color: 'var(--text-4)' }}>More</span>
+          <span style={{ fontSize: touch ? 12 : 10, color: 'var(--text-4)' }}>More</span>
         </div>
       </div>
 
       {/* 4×3 month grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: touch ? 'repeat(auto-fill, minmax(300px, 1fr))' : 'repeat(4, 1fr)', gap: touch ? 16 : 10 }}>
         {Array.from({ length: 12 }, (_, m) => (
           <MonthGrid
+            touch={touch}
+            cellSize={touch ? 36 : undefined}
             key={m}
             year={year}
             month={m}
@@ -366,6 +435,7 @@ export default function CalendarHeatmap() {
             onDayClick={handleDayClick}
             onDayMouseDown={handleDayMouseDown}
             onDayMouseEnter={handleDayMouseEnter}
+            onDayPointerDown={handleDayPointerDown}
             onMonthClick={() => setZoomedMonth(m)}
           />
         ))}

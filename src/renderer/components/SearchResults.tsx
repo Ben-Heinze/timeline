@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useReducer, useRef, useState } from 'rea
 import { useStore } from '../store/useStore'
 import type { Entry } from '../../shared/types'
 import { VolumeBadgeDot } from './VolumeBadge'
+import { usePress } from './usePress'
 
 // Same rationale as FilesView: search can match huge numbers of entries, and both
 // mounting a card per match AND fetching every match up front used to hang/crash
@@ -22,11 +23,14 @@ const TYPE_LABELS: Record<string, string> = {
 }
 
 function ResultCard({ entry, onOpen }: { entry: Entry; onOpen: (id: number) => void }) {
-  const { selectedIds, setSelection } = useStore()
+  const { selectedIds, setSelection, selectMode, toggleSelected } = useStore()
   const isSelected = selectedIds.has(entry.id)
   const thumbSrc = entry.thumbnail_small ? `timeline:///${entry.thumbnail_small}` : null
+  // Mouse: click selects, double-click opens. Touch/pen: tap opens.
+  const { handlers, isTouch } = usePress()
 
   const handleClick = useCallback((e: React.MouseEvent) => {
+    if (selectMode) { toggleSelected(entry.id); return }
     if (e.metaKey || e.ctrlKey) {
       const next = new Set(selectedIds)
       if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id)
@@ -34,12 +38,14 @@ function ResultCard({ entry, onOpen }: { entry: Entry; onOpen: (id: number) => v
     } else {
       setSelection(new Set([entry.id]), entry.id)
     }
-  }, [entry.id, selectedIds, setSelection])
+    if (isTouch()) onOpen(entry.id)
+  }, [entry.id, selectedIds, setSelection, isTouch, onOpen, selectMode, toggleSelected])
 
   return (
     <div
+      {...handlers}
       onClick={handleClick}
-      onDoubleClick={() => onOpen(entry.id)}
+      onDoubleClick={() => { if (!selectMode && !isTouch()) onOpen(entry.id) }}
       style={{
         width: 140,
         borderRadius: 8,
@@ -85,7 +91,7 @@ function ResultCard({ entry, onOpen }: { entry: Entry; onOpen: (id: number) => v
 }
 
 export default function SearchResults() {
-  const { searchFilters, setSearchFilters, setActiveEntryId } = useStore()
+  const { searchFilters, setSearchFilters, setActiveEntryId, activeView } = useStore()
   const scrollRef = useRef<HTMLDivElement>(null)
   const [scrollLeft, setScrollLeft] = useState(0)
   const [viewportWidth, setViewportWidth] = useState(0)
@@ -143,7 +149,8 @@ export default function SearchResults() {
     }
   }, [searchFilters, startIdx, endIdx, total])
 
-  if (searchFilters === null) return null
+  // The Files tab applies the filters to its own listing (see FilesView)
+  if (searchFilters === null || activeView === 'files') return null
 
   const totalWidth = total > 0 ? total * step - CARD_GAP + H_PADDING * 2 : 0
   const visible: { index: number; entry: Entry }[] = []
