@@ -92,11 +92,15 @@ export function useEntryContextMenu(entries: Entry[]) {
   selectedIdsRef.current = selectedIds
   const onEntryContextMenu = useCallback((e: MenuPoint, entry: Entry) => {
     e.preventDefault()
-    // Right-clicking outside the current selection retargets it to just that entry
+    // Right-clicking outside the current selection retargets it to just that entry;
+    // in select mode it joins the selection instead, so the menu acts on all of it
     const selectedIds = selectedIdsRef.current
     let ids: number[]
     if (selectedIds.has(entry.id)) {
       ids = [...selectedIds]
+    } else if (useStore.getState().selectMode) {
+      ids = [...selectedIds, entry.id]
+      setSelection(new Set(ids), entry.id)
     } else {
       ids = [entry.id]
       setSelection(new Set([entry.id]), entry.id)

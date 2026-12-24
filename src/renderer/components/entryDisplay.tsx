@@ -2,6 +2,7 @@ import React from 'react'
 import type { Entry, FileViewMode } from '../../shared/types'
 import { VolumeBadgeDot } from './VolumeBadge'
 import { usePress, type MenuPoint } from './usePress'
+import { useStore } from '../store/useStore'
 
 export const THUMB_SIZE: Record<Exclude<FileViewMode, 'list'>, number> = {
   small: 84, medium: 132, large: 200,
@@ -60,15 +61,62 @@ export interface RowCommonProps {
 
 // Mouse: click selects, double-click opens, right-click menu.
 // Touch/pen: tap opens, long-press menu.
+// Select mode (either input): tap/click toggles the item in the selection and
+// never opens it; the menu still opens, and acts on the whole selection.
 function useItemPress({ entry, onSelect, onActivate, onContextMenu }: RowCommonProps) {
   const { handlers, isTouch } = usePress(onContextMenu ? p => onContextMenu(p, entry) : undefined)
+  const selectMode = useStore(s => s.selectMode)
+  const toggleSelected = useStore(s => s.toggleSelected)
   return {
     ...handlers,
-    onClick: (e: React.MouseEvent) => { onSelect(e, entry); if (isTouch()) onActivate(entry) },
-    onDoubleClick: () => { if (!isTouch()) onActivate(entry) },
+    onClick: (e: React.MouseEvent) => {
+      if (selectMode) { toggleSelected(entry.id); return }
+      onSelect(e, entry)
+      if (isTouch()) onActivate(entry)
+    },
+    onDoubleClick: () => { if (!selectMode && !isTouch()) onActivate(entry) },
     onContextMenu: onContextMenu ? (e: React.MouseEvent) => onContextMenu(e, entry) : undefined,
   }
 }
+
+/**
+ * Toolbar toggle for select mode. Off: a "Select" button. On: how many are
+ * selected, plus Select all (when the view can supply its ids), Clear and Done.
+ */
+export function SelectModeToggle({ allIds }: { allIds?: () => number[] | Promise<number[]> }) {
+  const selectMode = useStore(s => s.selectMode)
+  const setSelectMode = useStore(s => s.setSelectMode)
+  const count = useStore(s => s.selectedIds.size)
+  const setSelection = useStore(s => s.setSelection)
+  if (!selectMode) {
+    return (
+      <button onClick={() => setSelectMode(true)} title="Select several items" style={selectBtn(false)}>
+        ☑ Select
+      </button>
+    )
+  }
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <span style={{ fontSize: 12, color: 'var(--text-2)', minWidth: 70 }}>{count} selected</span>
+      {allIds && (
+        <button
+          onClick={async () => { const ids = await allIds(); setSelection(new Set(ids), ids[ids.length - 1] ?? null) }}
+          style={selectBtn(false)}
+        >All</button>
+      )}
+      <button onClick={() => setSelection(new Set(), null)} disabled={count === 0} style={selectBtn(false)}>Clear</button>
+      <button onClick={() => setSelectMode(false)} style={selectBtn(true)}>Done</button>
+    </span>
+  )
+}
+
+// Bigger than toolBtn: this toggle exists for fingers
+const selectBtn = (active: boolean): React.CSSProperties => ({
+  ...toolBtn(active),
+  height: 30, padding: '0 12px', fontSize: 13,
+  background: active ? 'var(--accent)' : 'none',
+  color: active ? 'var(--accent-fg)' : 'var(--text-2)',
+})
 
 export const GridCell = React.memo(function GridCell({ size, ...props }: RowCommonProps & { size: number }) {
   const { entry, selected } = props

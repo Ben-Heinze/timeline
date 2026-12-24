@@ -67,7 +67,7 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('entries:search', filters, page),
     searchCount: (filters: SearchFilters): Promise<number> =>
       ipcRenderer.invoke('entries:searchCount', filters),
-    listAll: (opts: { groupId?: number; filters?: SearchFilters | null; sortBy: 'date' | 'title' | 'type' | 'tag'; sortDir: 'asc' | 'desc' } & PageParams): Promise<Entry[]> =>
+    listAll: (opts: { groupId?: number; filters?: SearchFilters | null; sortBy: 'date' | 'title' | 'type' | 'tag'; sortDir: 'asc' | 'desc' } & Partial<PageParams>): Promise<Entry[]> =>
       ipcRenderer.invoke('entries:listAll', opts),
     listAllCount: (opts: { groupId?: number; filters?: SearchFilters | null }): Promise<number> =>
       ipcRenderer.invoke('entries:listAllCount', opts),

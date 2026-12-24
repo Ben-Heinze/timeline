@@ -44,6 +44,11 @@ interface TimelineStore {
   setHistogramBuckets: (buckets: Bucket[]) => void
   setGroups: (groups: Group[]) => void
   setSelection: (ids: Set<number>, lastId: number | null) => void
+  // Touch-friendly multi-select: while on, a tap/click toggles an item in the
+  // selection instead of replacing it or opening the item
+  selectMode: boolean
+  setSelectMode: (on: boolean) => void
+  toggleSelected: (id: number) => void
   setActiveEntryId: (id: number | null) => void
   setSelectedPeriod: (period: [number, number] | null) => void
   setSelectedLocation: (entries: Entry[] | null) => void
@@ -126,6 +131,13 @@ export const useStore = create<TimelineStore>((set) => ({
   setHistogramBuckets: (buckets) => set({ histogramBuckets: buckets }),
   setGroups: (groups) => set({ groups }),
   setSelection: (ids, lastId) => set({ selectedIds: ids, lastSelectedId: lastId }),
+  selectMode: false,
+  setSelectMode: (on) => set({ selectMode: on }),
+  toggleSelected: (id) => set(s => {
+    const next = new Set(s.selectedIds)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    return { selectedIds: next, lastSelectedId: id }
+  }),
   setActiveEntryId: (id) => set({ activeEntryId: id }),
   setSelectedPeriod: (period) => set(period !== null ? { selectedPeriod: period, selectedLocation: null } : { selectedPeriod: period }),
   setSelectedLocation: (entries) => set(entries !== null ? { selectedLocation: entries, selectedPeriod: null } : { selectedLocation: entries }),

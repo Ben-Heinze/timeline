@@ -23,13 +23,14 @@ const TYPE_LABELS: Record<string, string> = {
 }
 
 function ResultCard({ entry, onOpen }: { entry: Entry; onOpen: (id: number) => void }) {
-  const { selectedIds, setSelection } = useStore()
+  const { selectedIds, setSelection, selectMode, toggleSelected } = useStore()
   const isSelected = selectedIds.has(entry.id)
   const thumbSrc = entry.thumbnail_small ? `timeline:///${entry.thumbnail_small}` : null
   // Mouse: click selects, double-click opens. Touch/pen: tap opens.
   const { handlers, isTouch } = usePress()
 
   const handleClick = useCallback((e: React.MouseEvent) => {
+    if (selectMode) { toggleSelected(entry.id); return }
     if (e.metaKey || e.ctrlKey) {
       const next = new Set(selectedIds)
       if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id)
@@ -38,13 +39,13 @@ function ResultCard({ entry, onOpen }: { entry: Entry; onOpen: (id: number) => v
       setSelection(new Set([entry.id]), entry.id)
     }
     if (isTouch()) onOpen(entry.id)
-  }, [entry.id, selectedIds, setSelection, isTouch, onOpen])
+  }, [entry.id, selectedIds, setSelection, isTouch, onOpen, selectMode, toggleSelected])
 
   return (
     <div
       {...handlers}
       onClick={handleClick}
-      onDoubleClick={() => { if (!isTouch()) onOpen(entry.id) }}
+      onDoubleClick={() => { if (!selectMode && !isTouch()) onOpen(entry.id) }}
       style={{
         width: 140,
         borderRadius: 8,

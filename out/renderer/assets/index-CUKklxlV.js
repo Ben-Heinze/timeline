@@ -7200,6 +7200,14 @@ const useStore = create((set) => ({
   setHistogramBuckets: (buckets) => set({ histogramBuckets: buckets }),
   setGroups: (groups) => set({ groups }),
   setSelection: (ids, lastId) => set({ selectedIds: ids, lastSelectedId: lastId }),
+  selectMode: false,
+  setSelectMode: (on) => set({ selectMode: on }),
+  toggleSelected: (id2) => set((s) => {
+    const next = new Set(s.selectedIds);
+    if (next.has(id2)) next.delete(id2);
+    else next.add(id2);
+    return { selectedIds: next, lastSelectedId: id2 };
+  }),
   setActiveEntryId: (id2) => set({ activeEntryId: id2 }),
   setSelectedPeriod: (period) => set(period !== null ? { selectedPeriod: period, selectedLocation: null } : { selectedPeriod: period }),
   setSelectedLocation: (entries) => set(entries !== null ? { selectedLocation: entries, selectedPeriod: null } : { selectedLocation: entries }),
@@ -341878,6 +341886,9 @@ function useEntryContextMenu(entries) {
     let ids;
     if (selectedIds2.has(entry.id)) {
       ids = [...selectedIds2];
+    } else if (useStore.getState().selectMode) {
+      ids = [...selectedIds2, entry.id];
+      setSelection(new Set(ids), entry.id);
     } else {
       ids = [entry.id];
       setSelection(/* @__PURE__ */ new Set([entry.id]), entry.id);
@@ -342740,18 +342751,60 @@ const Thumb = React$2.memo(function Thumb2({ entry, size }) {
 });
 function useItemPress({ entry, onSelect, onActivate, onContextMenu }) {
   const { handlers: handlers2, isTouch } = usePress(onContextMenu ? (p2) => onContextMenu(p2, entry) : void 0);
+  const selectMode = useStore((s) => s.selectMode);
+  const toggleSelected = useStore((s) => s.toggleSelected);
   return {
     ...handlers2,
     onClick: (e) => {
+      if (selectMode) {
+        toggleSelected(entry.id);
+        return;
+      }
       onSelect(e, entry);
       if (isTouch()) onActivate(entry);
     },
     onDoubleClick: () => {
-      if (!isTouch()) onActivate(entry);
+      if (!selectMode && !isTouch()) onActivate(entry);
     },
     onContextMenu: onContextMenu ? (e) => onContextMenu(e, entry) : void 0
   };
 }
+function SelectModeToggle({ allIds }) {
+  const selectMode = useStore((s) => s.selectMode);
+  const setSelectMode = useStore((s) => s.setSelectMode);
+  const count = useStore((s) => s.selectedIds.size);
+  const setSelection = useStore((s) => s.setSelection);
+  if (!selectMode) {
+    return /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setSelectMode(true), title: "Select several items", style: selectBtn(false), children: "☑ Select" });
+  }
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: 4 }, children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { fontSize: 12, color: "var(--text-2)", minWidth: 70 }, children: [
+      count,
+      " selected"
+    ] }),
+    allIds && /* @__PURE__ */ jsxRuntimeExports.jsx(
+      "button",
+      {
+        onClick: async () => {
+          const ids = await allIds();
+          setSelection(new Set(ids), ids[ids.length - 1] ?? null);
+        },
+        style: selectBtn(false),
+        children: "All"
+      }
+    ),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setSelection(/* @__PURE__ */ new Set(), null), disabled: count === 0, style: selectBtn(false), children: "Clear" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setSelectMode(false), style: selectBtn(true), children: "Done" })
+  ] });
+}
+const selectBtn = (active) => ({
+  ...toolBtn(active),
+  height: 30,
+  padding: "0 12px",
+  fontSize: 13,
+  background: active ? "var(--accent)" : "none",
+  color: active ? "var(--accent-fg)" : "var(--text-2)"
+});
 const GridCell = React$2.memo(function GridCell2({ size, ...props }) {
   const { entry, selected } = props;
   const press = useItemPress(props);
@@ -343040,6 +343093,10 @@ function FilesView() {
     }
   }, [setSelection]);
   const onActivate = reactExports.useCallback((entry) => setActiveEntryId(entry.id), [setActiveEntryId]);
+  const selectAllIds = reactExports.useCallback(async () => {
+    const all = await window.api.entries.listAll({ groupId: selectedGroupId ?? void 0, filters, sortBy, sortDir });
+    return all.map((e) => e.id);
+  }, [selectedGroupId, filters, sortBy, sortDir]);
   const handleAssign = reactExports.useCallback(async (groupId) => {
     const ids = [...selectedIds];
     if (groupId === null) await window.api.groups.removeEntries(ids);
@@ -343176,6 +343233,8 @@ function FilesView() {
           children: sortDir === "desc" ? "↓" : "↑"
         }
       ),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 1, height: 18, background: "var(--border)", margin: "0 4px" } }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(SelectModeToggle, { allIds: selectAllIds }),
       selectedIds.size > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 1, height: 18, background: "var(--border)", margin: "0 4px" } }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(AssignDropdown, { selectedIds, groups, onAssign: handleAssign })
@@ -344131,6 +344190,7 @@ ${n2} item${n2 === 1 ? "" : "s"} become${n2 === 1 ? "s" : ""} uncategorized; the
           " item",
           visible.length === 1 ? "" : "s"
         ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(SelectModeToggle, { allIds: () => visibleRef.current.map((e) => e.id) }),
         selectedIds.size > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { marginLeft: "auto", display: "flex", alignItems: "center", gap: 8 }, children: [
           /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { fontSize: 12, color: "var(--text-3)" }, children: [
             selectedIds.size,
@@ -344979,6 +345039,7 @@ function FileBrowser() {
           children: "← Back"
         }
       ),
+      /* @__PURE__ */ jsxRuntimeExports.jsx(SelectModeToggle, { allIds: () => entriesRef.current.map((e) => e.id) }),
       selectedIds.size > 0 && /* @__PURE__ */ jsxRuntimeExports.jsx(AssignDropdown, { selectedIds, groups, onAssign: handleAssign }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { marginLeft: "auto", display: "flex", gap: 2 }, children: ["list", "small", "medium", "large"].map((m2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
         "button",
@@ -366218,11 +366279,15 @@ const TYPE_LABELS$1 = {
   journal: "JNL"
 };
 function ResultCard({ entry, onOpen }) {
-  const { selectedIds, setSelection } = useStore();
+  const { selectedIds, setSelection, selectMode, toggleSelected } = useStore();
   const isSelected = selectedIds.has(entry.id);
   const thumbSrc = entry.thumbnail_small ? `timeline:///${entry.thumbnail_small}` : null;
   const { handlers: handlers2, isTouch } = usePress();
   const handleClick2 = reactExports.useCallback((e) => {
+    if (selectMode) {
+      toggleSelected(entry.id);
+      return;
+    }
     if (e.metaKey || e.ctrlKey) {
       const next = new Set(selectedIds);
       if (next.has(entry.id)) next.delete(entry.id);
@@ -366232,14 +366297,14 @@ function ResultCard({ entry, onOpen }) {
       setSelection(/* @__PURE__ */ new Set([entry.id]), entry.id);
     }
     if (isTouch()) onOpen(entry.id);
-  }, [entry.id, selectedIds, setSelection, isTouch, onOpen]);
+  }, [entry.id, selectedIds, setSelection, isTouch, onOpen, selectMode, toggleSelected]);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(
     "div",
     {
       ...handlers2,
       onClick: handleClick2,
       onDoubleClick: () => {
-        if (!isTouch()) onOpen(entry.id);
+        if (!selectMode && !isTouch()) onOpen(entry.id);
       },
       style: {
         width: 140,

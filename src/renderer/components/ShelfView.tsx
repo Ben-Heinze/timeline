@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store/useStore'
 import type { Entry, ShelfCategory, ShelfKind } from '../../shared/types'
-import { GridCell, THUMB_SIZE } from './entryDisplay'
+import { GridCell, THUMB_SIZE, SelectModeToggle } from './entryDisplay'
 import { useEntryContextMenu } from './EntryContextMenu'
 
 type ShelfEntry = Entry & { category_id: number | null }
@@ -313,6 +313,7 @@ export default function ShelfView({ kind }: { kind: ShelfKind }) {
           <span style={{ fontSize: 12, color: 'var(--text-4)' }}>
             {visible.length} item{visible.length === 1 ? '' : 's'}
           </span>
+          <SelectModeToggle allIds={() => visibleRef.current.map(e => e.id)} />
           {selectedIds.size > 0 && (
             <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 12, color: 'var(--text-3)' }}>{selectedIds.size} selected</span>

@@ -90,7 +90,7 @@ function buildListScopeSql(opts: ListScope): { fromSql: string; whereSql: string
 export function listAllEntries(opts: ListScope & {
   sortBy: 'date' | 'title' | 'type' | 'tag'
   sortDir: 'asc' | 'desc'
-} & PageParams): Entry[] {
+} & Partial<PageParams>): Entry[] {
   const dir = opts.sortDir === 'asc' ? 'ASC' : 'DESC'
   const { fromSql, whereSql, params, groupSql } = buildListScopeSql(opts)
   // Pagination is optional: callers that omit limit/offset (or pass a non-number)

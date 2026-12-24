@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } 
 import { useStore } from '../store/useStore'
 import { useEntryContextMenu } from './EntryContextMenu'
 import type { Entry, FileViewMode as ViewMode, MonthBucket } from '../../shared/types'
-import { GridCell, ListRow, THUMB_SIZE, iconFor, toolBtn } from './entryDisplay'
+import { GridCell, ListRow, THUMB_SIZE, iconFor, toolBtn, SelectModeToggle } from './entryDisplay'
 import { AssignDropdown } from './GroupPicker'
 
 type SortBy = 'date' | 'title' | 'type' | 'tag'
@@ -235,6 +235,12 @@ export default function FilesView() {
 
   const onActivate = useCallback((entry: Entry) => setActiveEntryId(entry.id), [setActiveEntryId])
 
+  // Every entry in the current scope (group + filters), not just loaded pages
+  const selectAllIds = useCallback(async () => {
+    const all = await window.api.entries.listAll({ groupId: selectedGroupId ?? undefined, filters, sortBy, sortDir })
+    return all.map(e => e.id)
+  }, [selectedGroupId, filters, sortBy, sortDir])
+
   const handleAssign = useCallback(async (groupId: number | null) => {
     const ids = [...selectedIds]
     // null is the dropdown's "Remove from group" signal: move entries up to
@@ -388,6 +394,9 @@ export default function FilesView() {
         >
           {sortDir === 'desc' ? '↓' : '↑'}
         </button>
+
+        <div style={{ width: 1, height: 18, background: 'var(--border)', margin: '0 4px' }} />
+        <SelectModeToggle allIds={selectAllIds} />
 
         {selectedIds.size > 0 && (
           <>
