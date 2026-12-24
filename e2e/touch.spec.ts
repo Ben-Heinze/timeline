@@ -18,6 +18,9 @@ test.beforeAll(async () => {
     type: 'journal', timestamp: new Date(2015 + Math.floor(i / 12), i % 12, 15, 12).getTime(),
     title: `${i % 2 === 0 ? 'Alpha' : 'Beta'} ${2015 + Math.floor(i / 12)}-${(i % 12) + 1}`,
   })))
+  // TOUCH_MODE=1 runs every test with Settings → Touch mode on (125% interface):
+  // gestures and menus must work the same at that zoom.
+  if (process.env.TOUCH_MODE) await h.win.evaluate(() => (window as any).api.settings.set({ touchMode: true, uiScale: 1.25 }))
   await reload(h.win)
   t = await Touch.attach(h.win)
 })

@@ -1,7 +1,7 @@
 import { ipcMain, dialog, BrowserWindow } from 'electron'
 import fs from 'fs/promises'
 import path from 'path'
-import { getSettings, saveSettings, invalidateSettingsCache } from '../settings'
+import { getSettings, saveSettings, invalidateSettingsCache, applyUiScale } from '../settings'
 import { setActiveProfilePath } from '../profiles'
 import { getFilesPath, getLibraryPath, ensureLibraryDirs } from '../library'
 import { closeDb } from '../db'
@@ -25,6 +25,7 @@ export function registerSettingsHandlers(): void {
 
   ipcMain.handle('settings:set', (_, patch: Partial<Omit<AppSettings, 'libraryPath'>>) => {
     saveSettings({ ...getSettings(), ...patch })
+    if ('uiScale' in patch) applyUiScale()
     if ('watchedFolders' in patch) restartWatcher()
   })
 

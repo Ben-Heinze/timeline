@@ -1176,6 +1176,7 @@ export default function TimelineCanvas() {
       {/* Zoom level strip */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: 3,
+        flexWrap: 'wrap', rowGap: 4,
         padding: '5px 12px', borderBottom: '1px solid var(--border-light)',
         background: 'var(--bg-muted)', flexShrink: 0,
       }}>

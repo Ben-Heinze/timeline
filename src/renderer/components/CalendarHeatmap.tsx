@@ -34,7 +34,7 @@ function textColor(count: number, effectiveMax: number, scale: 'log' | 'linear')
 
 type DateRangeGroup = Pick<Group, 'date_from' | 'date_to' | 'color' | 'name'>
 
-function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onMonthClick, cellSize = 22 }: {
+function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onMonthClick, cellSize = 22, touch = false }: {
   year: number
   month: number
   countMap: Map<string, number>
@@ -48,6 +48,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
   onDayMouseEnter: (ts: number) => void
   onMonthClick?: () => void
   cellSize?: number
+  touch?: boolean   // touch mode: day text at least 12px
 }) {
   const daysInMonth = new Date(year, month + 1, 0).getDate()
   const startDOW    = new Date(year, month, 1).getDay()
@@ -56,10 +57,10 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
   for (let i = 0; i < startDOW; i++) cells.push(null)
   for (let d = 1; d <= daysInMonth; d++) cells.push(d)
 
-  const isExpanded = cellSize > 30
-  const dayFont = isExpanded ? Math.round(cellSize * 0.22) : 9
-  const dowFont = isExpanded ? Math.round(cellSize * 0.18) : 9
-  const dowH    = isExpanded ? Math.round(cellSize * 0.3) : 14
+  const isExpanded = cellSize > 60   // the zoomed-in month (100); touch mode uses 36
+  const dayFont = isExpanded ? Math.round(cellSize * 0.22) : touch ? 12 : 9
+  const dowFont = isExpanded ? Math.round(cellSize * 0.18) : touch ? 12 : 9
+  const dowH    = isExpanded ? Math.round(cellSize * 0.3) : touch ? 20 : 14
   const gap     = isExpanded ? Math.max(4, Math.round(cellSize * 0.06)) : 2
   const radius  = isExpanded ? Math.max(6, Math.round(cellSize * 0.08)) : 3
 
@@ -76,7 +77,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
           title={onMonthClick ? `View ${MONTH_NAMES[month]} in full` : undefined}
         >
           {MONTH_NAMES[month]}
-          {onMonthClick && <span style={{ fontSize: 9, color: 'var(--text-4)' }}>↗</span>}
+          {onMonthClick && <span style={{ fontSize: touch ? 12 : 9, color: 'var(--text-4)' }}>↗</span>}
         </div>
       )}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap }}>
@@ -140,6 +141,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
 
 export default function CalendarHeatmap() {
   const { selectedGroupId, refreshKey, setSelectedPeriod, groups, events, openEventModal, settings } = useStore()
+  const touch = !!settings?.touchMode
   const [year, setYear]         = useState(new Date().getFullYear())
   const [countMap, setCM]       = useState(new Map<string, number>())
   const [dataMax, setMax]       = useState(0)
@@ -326,34 +328,36 @@ export default function CalendarHeatmap() {
             {yearEvents.map(ev => (
               <div key={`e${ev.id}`} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <div style={{ width: 10, height: 10, borderRadius: 2, background: ev.color }} />
-                <span style={{ fontSize: 10, color: 'var(--text-2)' }}>{ev.title}</span>
+                <span style={{ fontSize: touch ? 12 : 10, color: 'var(--text-2)' }}>{ev.title}</span>
               </div>
             ))}
             {dateRangeGroups.map(g => (
               <div key={g.name} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 <div style={{ width: 10, height: 10, borderRadius: 2, background: g.color }} />
-                <span style={{ fontSize: 10, color: 'var(--text-2)' }}>{g.name}</span>
+                <span style={{ fontSize: touch ? 12 : 10, color: 'var(--text-2)' }}>{g.name}</span>
               </div>
             ))}
           </div>
         )}
         {/* Heatmap legend */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <span style={{ fontSize: 10, color: 'var(--text-4)' }}>Less</span>
+          <span style={{ fontSize: touch ? 12 : 10, color: 'var(--text-4)' }}>Less</span>
           {legendFs.map((f, i) => (
             <div
               key={i}
               style={{ width: 14, height: 14, borderRadius: 3, background: heatColorFromF(f) }}
             />
           ))}
-          <span style={{ fontSize: 10, color: 'var(--text-4)' }}>More</span>
+          <span style={{ fontSize: touch ? 12 : 10, color: 'var(--text-4)' }}>More</span>
         </div>
       </div>
 
       {/* 4×3 month grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: touch ? 'repeat(auto-fill, minmax(300px, 1fr))' : 'repeat(4, 1fr)', gap: touch ? 16 : 10 }}>
         {Array.from({ length: 12 }, (_, m) => (
           <MonthGrid
+            touch={touch}
+            cellSize={touch ? 36 : undefined}
             key={m}
             year={year}
             month={m}

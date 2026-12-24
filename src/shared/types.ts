@@ -319,6 +319,10 @@ export interface AppSettings {
   groupSidebarWidth: number
   eventsPanelWidth: number
   spotifyPanelWidth: number
+  // Touch / kiosk mode: finger-sized controls (see index.css [data-touch]).
+  touchMode: boolean
+  // Whole-interface zoom (webContents zoom factor), 1 = 100%.
+  uiScale: number
 }
 
 export interface FileInfo {

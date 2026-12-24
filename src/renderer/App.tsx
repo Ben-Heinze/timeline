@@ -391,9 +391,9 @@ function Main() {
 
         <ProfileSwitcher />
 
-        {/* View tabs */}
+        {/* View tabs (wrap rather than run off a narrow or zoomed window) */}
         <div style={{
-          display: 'flex', background: 'var(--bg-subtle)', borderRadius: 7, padding: 2, gap: 1,
+          display: 'flex', flexWrap: 'wrap', minWidth: 0, background: 'var(--bg-subtle)', borderRadius: 7, padding: 2, gap: 1,
         }}>
           <button style={tabStyle(activeView === 'timeline')} onClick={() => setActiveView('timeline')}>
             Timeline

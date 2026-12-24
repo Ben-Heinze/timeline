@@ -8427,6 +8427,8 @@ function TimelineCanvas() {
       display: "flex",
       alignItems: "center",
       gap: 3,
+      flexWrap: "wrap",
+      rowGap: 4,
       padding: "5px 12px",
       borderBottom: "1px solid var(--border-light)",
       background: "var(--bg-muted)",
@@ -8928,16 +8930,16 @@ function textColor(count, effectiveMax, scale) {
   if (count === 0) return "var(--text-4)";
   return computeF(count, effectiveMax, scale) > 0.6 ? "var(--accent-fg)" : "var(--text-2)";
 }
-function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onMonthClick, cellSize = 22 }) {
+function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onMonthClick, cellSize = 22, touch = false }) {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const startDOW = new Date(year, month, 1).getDay();
   const cells = [];
   for (let i = 0; i < startDOW; i++) cells.push(null);
   for (let d = 1; d <= daysInMonth; d++) cells.push(d);
-  const isExpanded = cellSize > 30;
-  const dayFont = isExpanded ? Math.round(cellSize * 0.22) : 9;
-  const dowFont = isExpanded ? Math.round(cellSize * 0.18) : 9;
-  const dowH = isExpanded ? Math.round(cellSize * 0.3) : 14;
+  const isExpanded = cellSize > 60;
+  const dayFont = isExpanded ? Math.round(cellSize * 0.22) : touch ? 12 : 9;
+  const dowFont = isExpanded ? Math.round(cellSize * 0.18) : touch ? 12 : 9;
+  const dowH = isExpanded ? Math.round(cellSize * 0.3) : touch ? 20 : 14;
   const gap = isExpanded ? Math.max(4, Math.round(cellSize * 0.06)) : 2;
   const radius = isExpanded ? Math.max(6, Math.round(cellSize * 0.08)) : 3;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { padding: "10px 12px", background: "var(--bg-surface)", borderRadius: 8, border: "1px solid var(--border-light)" }, children: [
@@ -8958,7 +8960,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
         title: onMonthClick ? `View ${MONTH_NAMES[month]} in full` : void 0,
         children: [
           MONTH_NAMES[month],
-          onMonthClick && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 9, color: "var(--text-4)" }, children: "↗" })
+          onMonthClick && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 9, color: "var(--text-4)" }, children: "↗" })
         ]
       }
     ),
@@ -9024,6 +9026,7 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
 }
 function CalendarHeatmap() {
   const { selectedGroupId, refreshKey, setSelectedPeriod, groups, events, openEventModal, settings } = useStore();
+  const touch = !!settings?.touchMode;
   const [year, setYear] = reactExports.useState((/* @__PURE__ */ new Date()).getFullYear());
   const [countMap, setCM] = reactExports.useState(/* @__PURE__ */ new Map());
   const [dataMax, setMax] = reactExports.useState(0);
@@ -9190,15 +9193,15 @@ function CalendarHeatmap() {
       (yearEvents.length > 0 || dateRangeGroups.length > 0) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }, children: [
         yearEvents.map((ev) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 10, height: 10, borderRadius: 2, background: ev.color } }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 10, color: "var(--text-2)" }, children: ev.title })
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 10, color: "var(--text-2)" }, children: ev.title })
         ] }, `e${ev.id}`)),
         dateRangeGroups.map((g) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
           /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 10, height: 10, borderRadius: 2, background: g.color } }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 10, color: "var(--text-2)" }, children: g.name })
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 10, color: "var(--text-2)" }, children: g.name })
         ] }, g.name))
       ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 10, color: "var(--text-4)" }, children: "Less" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 10, color: "var(--text-4)" }, children: "Less" }),
         legendFs.map((f2, i) => /* @__PURE__ */ jsxRuntimeExports.jsx(
           "div",
           {
@@ -9206,12 +9209,14 @@ function CalendarHeatmap() {
           },
           i
         )),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 10, color: "var(--text-4)" }, children: "More" })
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: touch ? 12 : 10, color: "var(--text-4)" }, children: "More" })
       ] })
     ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10 }, children: Array.from({ length: 12 }, (_, m2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
+    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { display: "grid", gridTemplateColumns: touch ? "repeat(auto-fill, minmax(300px, 1fr))" : "repeat(4, 1fr)", gap: touch ? 16 : 10 }, children: Array.from({ length: 12 }, (_, m2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
       MonthGrid,
       {
+        touch,
+        cellSize: touch ? 36 : void 0,
         year,
         month: m2,
         countMap,
@@ -367227,6 +367232,11 @@ function SettingsView() {
     await window.api.settings.set({ theme });
     setSettings(next);
   }
+  async function setDisplay(patch) {
+    if (patch.touchMode && (settings.uiScale ?? 1) === 1 && patch.uiScale == null) patch = { ...patch, uiScale: 1.25 };
+    await window.api.settings.set(patch);
+    setSettings({ ...settings, ...patch });
+  }
   async function pickLibraryPath() {
     const chosen = await window.api.settings.pickFolder();
     if (!chosen || chosen === settings.libraryPath) return;
@@ -367583,6 +367593,56 @@ function SettingsView() {
           t2.name
         );
       }) })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: section, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: sectionLabel, children: "Touch & display" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: card, children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { style: { ...row, cursor: "pointer" }, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "input",
+            {
+              type: "checkbox",
+              checked: !!settings.touchMode,
+              onChange: (e) => setDisplay({ touchMode: e.target.checked })
+            }
+          ),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { flex: 1 }, children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontWeight: 600, color: "var(--text)" }, children: "Touch mode" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { display: "block", fontSize: 12, color: "var(--text-3)", marginTop: 2 }, children: [
+              "Finger-sized buttons and calendar days, for touchscreens and kiosks.",
+              !settings.touchMode && typeof navigator !== "undefined" && navigator.maxTouchPoints > 0 && " This screen supports touch."
+            ] })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { ...row, borderBottom: "none", flexWrap: "wrap" }, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { flex: 1, minWidth: 140, color: "var(--text)" }, children: "Interface size" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "group", "aria-label": "Interface size", style: { display: "flex", gap: 6 }, children: [1, 1.25, 1.5, 1.75].map((s) => {
+            const active = Math.abs((settings.uiScale ?? 1) - s) < 0.01;
+            return /* @__PURE__ */ jsxRuntimeExports.jsxs(
+              "button",
+              {
+                "aria-pressed": active,
+                onClick: () => setDisplay({ uiScale: s }),
+                style: {
+                  padding: "6px 12px",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  fontSize: 13,
+                  border: active ? "2px solid var(--accent)" : "1px solid var(--border)",
+                  background: active ? "var(--bg-subtle)" : "transparent",
+                  color: "var(--text)",
+                  fontWeight: active ? 700 : 400
+                },
+                children: [
+                  Math.round(s * 100),
+                  "%"
+                ]
+              },
+              s
+            );
+          }) })
+        ] })
+      ] })
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: section, children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: sectionLabel, children: "Library location" }),
@@ -371594,6 +371654,8 @@ function Main() {
           /* @__PURE__ */ jsxRuntimeExports.jsx(ProfileSwitcher, {}),
           /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
             display: "flex",
+            flexWrap: "wrap",
+            minWidth: 0,
             background: "var(--bg-subtle)",
             borderRadius: 7,
             padding: 2,
@@ -371730,9 +371792,15 @@ function Main() {
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme ?? "light");
 }
+function applyTouch(on) {
+  if (on) document.documentElement.setAttribute("data-touch", "");
+  else document.documentElement.removeAttribute("data-touch");
+}
 applyTheme(useStore.getState().settings?.theme);
+applyTouch(useStore.getState().settings?.touchMode);
 useStore.subscribe((state, prev) => {
   if (state.settings?.theme !== prev.settings?.theme) applyTheme(state.settings?.theme);
+  if (state.settings?.touchMode !== prev.settings?.touchMode) applyTouch(state.settings?.touchMode);
 });
 client.createRoot(document.getElementById("root")).render(
   /* @__PURE__ */ jsxRuntimeExports.jsx(React$2.StrictMode, { children: /* @__PURE__ */ jsxRuntimeExports.jsx(App, {}) })

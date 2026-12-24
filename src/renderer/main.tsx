@@ -13,9 +13,15 @@ import './index.css'
 function applyTheme(theme: string | undefined): void {
   document.documentElement.setAttribute('data-theme', theme ?? 'light')
 }
+function applyTouch(on: boolean | undefined): void {
+  if (on) document.documentElement.setAttribute('data-touch', '')
+  else document.documentElement.removeAttribute('data-touch')
+}
 applyTheme(useStore.getState().settings?.theme)
+applyTouch(useStore.getState().settings?.touchMode)
 useStore.subscribe((state, prev) => {
   if (state.settings?.theme !== prev.settings?.theme) applyTheme(state.settings?.theme)
+  if (state.settings?.touchMode !== prev.settings?.touchMode) applyTouch(state.settings?.touchMode)
 })
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

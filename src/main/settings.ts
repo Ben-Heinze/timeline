@@ -1,4 +1,4 @@
-import { app } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import path from 'path'
 import fs from 'fs'
 import { getLibraryPath } from './library'
@@ -52,6 +52,8 @@ export function getSettings(): AppSettings {
     eventsPanelWidth: base.eventsPanelWidth ?? 272,
     spotifyPanelWidth: base.spotifyPanelWidth ?? 272,
     spotifyHistoryCollapsed: base.spotifyHistoryCollapsed ?? false,
+    touchMode: base.touchMode ?? false,
+    uiScale: base.uiScale ?? 1,
   }
   return cached
 }
@@ -67,4 +69,18 @@ export function saveSettings(settings: AppSettings): void {
 /** Drop the in-memory cache so the next read reflects a switched/restored library. */
 export function invalidateSettingsCache(): void {
   cached = null
+}
+
+// The interface-size setting, applied as each window's zoom factor (like browser
+// zoom: CSS pixels, pointer coordinates and canvases all scale together).
+export function applyUiScale(): void {
+  const scale = clampUiScale(getSettings().uiScale)
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.webContents.isDestroyed()) win.webContents.setZoomFactor(scale)
+  }
+}
+
+export function clampUiScale(v: unknown): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : 1
+  return Math.min(2, Math.max(0.75, n))
 }

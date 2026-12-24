@@ -7,6 +7,7 @@ import { registerAllHandlers } from './ipc'
 import { startMediaServer } from './media'
 import { startWatcher, stopWatcher } from './sync'
 import { stopPhoneServer } from './phone/server'
+import { getSettings, clampUiScale } from './settings'
 import { refreshVolumes, backfillWatchedFolderVolumes } from './volumes'
 import { endExifTool } from './exif'
 
@@ -28,6 +29,8 @@ function createWindow(): void {
   })
 
   win.on('ready-to-show', () => win.show())
+  // Interface size (Settings → Touch & display). Zoom resets on reload, so reapply.
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(clampUiScale(getSettings().uiScale)))
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)

@@ -373,3 +373,44 @@ button {
 input, select, textarea {
   color-scheme: inherit;
 }
+
+/* ─── Touch / kiosk mode ──────────────────────────────────────────────────── */
+/* Settings → Touch & display. Components style themselves inline, so these
+   floors use !important. 36 CSS px at the default 125% interface size is 45
+   device px: the 44px a fingertip needs. */
+
+html[data-touch] button,
+html[data-touch] select,
+html[data-touch] [role="button"],
+html[data-touch] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]) {
+  min-height: 36px !important;
+}
+html[data-touch] button,
+html[data-touch] [role="button"] {
+  min-width: 36px !important;
+  flex-shrink: 0;                /* bigger labels must not be squeezed and clipped */
+  touch-action: manipulation;   /* no double-tap-zoom delay */
+}
+html[data-touch] input[type="checkbox"],
+html[data-touch] input[type="radio"] {
+  width: 30px !important;
+  height: 30px !important;
+}
+html[data-touch] input[type="range"] {
+  height: 36px !important;
+}
+/* Clickable rows and headers (sidebar groups, shelf categories, section
+   headers) are styled inline with cursor: pointer. min-height has no effect on
+   inline text, so links inside sentences keep their size. */
+html[data-touch] [style*="cursor: pointer"]:not(canvas) {
+  min-height: 36px !important;
+}
+/* Opt-out for controls laid out on a fixed grid (calendar days size themselves). */
+html[data-touch] [data-touch-exempt] {
+  min-height: 0 !important;
+  min-width: 0 !important;
+}
+/* Thin scrollbars can't be grabbed by a finger. */
+html[data-touch] ::-webkit-scrollbar { width: 18px; height: 18px; }
+/* No hover on touch: anything revealed only on hover stays visible. */
+html[data-touch] [data-hover-reveal] { opacity: 1 !important; visibility: visible !important; }

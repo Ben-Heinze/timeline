@@ -447,7 +447,9 @@ function getSettings() {
     groupSidebarWidth: base.groupSidebarWidth ?? 220,
     eventsPanelWidth: base.eventsPanelWidth ?? 272,
     spotifyPanelWidth: base.spotifyPanelWidth ?? 272,
-    spotifyHistoryCollapsed: base.spotifyHistoryCollapsed ?? false
+    spotifyHistoryCollapsed: base.spotifyHistoryCollapsed ?? false,
+    touchMode: base.touchMode ?? false,
+    uiScale: base.uiScale ?? 1
   };
   return cached;
 }
@@ -459,6 +461,16 @@ function saveSettings(settings) {
 }
 function invalidateSettingsCache() {
   cached = null;
+}
+function applyUiScale() {
+  const scale = clampUiScale(getSettings().uiScale);
+  for (const win of electron.BrowserWindow.getAllWindows()) {
+    if (!win.webContents.isDestroyed()) win.webContents.setZoomFactor(scale);
+  }
+}
+function clampUiScale(v) {
+  const n = typeof v === "number" && Number.isFinite(v) ? v : 1;
+  return Math.min(2, Math.max(0.75, n));
 }
 function listGroups() {
   return getDb().prepare("SELECT * FROM groups ORDER BY name").all();
@@ -4145,6 +4157,7 @@ function registerSettingsHandlers() {
   electron.ipcMain.handle("settings:get", () => getSettings());
   electron.ipcMain.handle("settings:set", (_, patch) => {
     saveSettings({ ...getSettings(), ...patch });
+    if ("uiScale" in patch) applyUiScale();
     if ("watchedFolders" in patch) restartWatcher();
   });
   electron.ipcMain.handle("settings:pickFolder", async () => {
@@ -4970,6 +4983,7 @@ function createWindow() {
     }
   });
   win.on("ready-to-show", () => win.show());
+  win.webContents.on("did-finish-load", () => win.webContents.setZoomFactor(clampUiScale(getSettings().uiScale)));
   win.webContents.setWindowOpenHandler(({ url: url2 }) => {
     electron.shell.openExternal(url2);
     return { action: "deny" };
