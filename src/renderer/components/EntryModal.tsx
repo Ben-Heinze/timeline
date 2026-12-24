@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
+import { EntryRef, PeopleHighlight, refreshPeopleHighlight } from './journalExtensions'
+import { usePeopleNames } from './usePeopleNames'
 import { useStore } from '../store/useStore'
 import type { Entry, Tag, FileInfo, Person, ShelfCategory, ShelfItemInfo, ShelfKind } from '../../shared/types'
 import TagEditor from './TagEditor'
@@ -35,8 +37,11 @@ function TypeBadge({ type }: { type: string }) {
 }
 
 function RichTextView({ json }: { json: string }) {
+  const { peopleRef, version } = usePeopleNames()
+  const setActiveEntryId = useStore(s => s.setActiveEntryId)
+  const openPerson = useStore(s => s.openPerson)
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [StarterKit, EntryRef, PeopleHighlight.configure({ getPeople: () => peopleRef.current })],
     editable: false,
     content: (() => { try { return JSON.parse(json) } catch { return json } })(),
   })
@@ -47,7 +52,18 @@ function RichTextView({ json }: { json: string }) {
     catch { editor.commands.setContent(json) }
   }, [editor, json])
 
-  return <EditorContent editor={editor} />
+  useEffect(() => { refreshPeopleHighlight(editor) }, [editor, version])
+
+  // File chips open that entry; highlighted names open the person.
+  const onClick = (e: React.MouseEvent) => {
+    const target = e.target as HTMLElement
+    const ref = target.closest<HTMLElement>('[data-entry-ref]')
+    if (ref) { const id = Number(ref.dataset.entryRef); if (id) setActiveEntryId(id); return }
+    const person = target.closest<HTMLElement>('[data-person-id]')
+    if (person) openPerson(Number(person.dataset.personId))
+  }
+
+  return <div className="journal-view" onClick={onClick}><EditorContent editor={editor} /></div>
 }
 
 function TypeIconBlock({ type }: { type: string }) {

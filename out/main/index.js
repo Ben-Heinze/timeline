@@ -160,6 +160,10 @@ function extractPlainText(doc) {
       current += "\n";
       return;
     }
+    if (node.type === "entryRef") {
+      current += `[${String(node.attrs?.title ?? "")}]`;
+      return;
+    }
     for (const child of node.content ?? []) walk(child);
     if (LINE_BREAK_TYPES.has(node.type)) {
       blocks.push(current);

@@ -7196,6 +7196,9 @@ const useStore = create((set) => ({
   setVisibleRange: (range) => set({ visibleRange: range }),
   setZoomLevel: (level) => set({ zoomLevel: level }),
   setActiveView: (view) => set({ activeView: view }),
+  focusPersonId: null,
+  openPerson: (id2) => set({ activeView: "people", focusPersonId: id2, activeEntryId: null }),
+  clearFocusPerson: () => set({ focusPersonId: null }),
   setSettings: (s) => set({ settings: s }),
   setHistogramBuckets: (buckets) => set({ histogramBuckets: buckets }),
   setGroups: (groups) => set({ groups }),
@@ -343523,6 +343526,15 @@ function PeopleView() {
   const [filter, setFilter] = reactExports.useState("all");
   const [search, setSearch] = reactExports.useState("");
   const [selectedId, setSelectedId] = reactExports.useState(null);
+  const focusPersonId = useStore((s) => s.focusPersonId);
+  const clearFocusPerson = useStore((s) => s.clearFocusPerson);
+  reactExports.useEffect(() => {
+    if (focusPersonId == null) return;
+    setFilter("all");
+    setSearch("");
+    setSelectedId(focusPersonId);
+    clearFocusPerson();
+  }, [focusPersonId, clearFocusPerson]);
   const [draft, setDraft] = reactExports.useState(null);
   const [entries, setEntries] = reactExports.useState([]);
   const refreshPeople = reactExports.useCallback(() => window.api.people.list().then(setPeople), [setPeople]);
@@ -364097,6 +364109,149 @@ const StarterKit = Extension.create({
     return extensions;
   }
 });
+const TYPE_ICON = {
+  photo: "🖼",
+  video: "🎞",
+  audio: "🎵",
+  document: "📄",
+  journal: "📓"
+};
+const EntryRef = Node2.create({
+  name: "entryRef",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addOptions() {
+    return { onTrigger: null };
+  },
+  addAttributes() {
+    return {
+      id: { default: null, parseHTML: (el2) => Number(el2.getAttribute("data-entry-ref")) || null },
+      title: { default: "", parseHTML: (el2) => el2.getAttribute("data-title") ?? "" },
+      type: { default: "document", parseHTML: (el2) => el2.getAttribute("data-type") ?? "document" }
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-entry-ref]" }];
+  },
+  renderHTML({ node, HTMLAttributes }) {
+    const { id: id2, title, type: type2 } = node.attrs;
+    return ["span", mergeAttributes(HTMLAttributes, {
+      "data-entry-ref": String(id2),
+      "data-title": title,
+      "data-type": type2,
+      class: "entry-ref",
+      title: `Open ${title}`
+    }), `${TYPE_ICON[type2] ?? "📎"} ${title}`];
+  },
+  renderText({ node }) {
+    return `[${node.attrs.title}]`;
+  },
+  // "[[" opens the file picker; the brackets are removed.
+  addInputRules() {
+    const onTrigger = this.options.onTrigger;
+    if (!onTrigger) return [];
+    return [new InputRule({
+      find: /\[\[$/,
+      handler: ({ range, chain }) => {
+        chain().deleteRange(range).run();
+        setTimeout(onTrigger, 0);
+      }
+    })];
+  }
+});
+function entryRefIds(doc2) {
+  const out = /* @__PURE__ */ new Set();
+  const walk = (n2) => {
+    if (!n2 || typeof n2 !== "object") return;
+    if (n2.type === "entryRef" && Number.isInteger(n2.attrs?.id)) out.add(n2.attrs.id);
+    if (Array.isArray(n2.content)) n2.content.forEach(walk);
+  };
+  walk(doc2);
+  return [...out];
+}
+const peopleHighlightKey = new PluginKey("peopleHighlight");
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function nameIndex(people) {
+  const map2 = /* @__PURE__ */ new Map();
+  const firstCount = /* @__PURE__ */ new Map();
+  for (const p2 of people) {
+    const first2 = p2.name.trim().split(/\s+/)[0]?.toLowerCase();
+    if (first2) firstCount.set(first2, (firstCount.get(first2) ?? 0) + 1);
+  }
+  for (const p2 of people) {
+    const full = p2.name.trim().replace(/\s+/g, " ");
+    if (full.length >= 2) map2.set(full.toLowerCase(), p2);
+  }
+  for (const p2 of people) {
+    const first2 = p2.name.trim().split(/\s+/)[0];
+    if (first2 && first2.length >= 3 && firstCount.get(first2.toLowerCase()) === 1 && !map2.has(first2.toLowerCase())) map2.set(first2.toLowerCase(), p2);
+  }
+  return map2;
+}
+function buildDecorations(doc2, people) {
+  const index = nameIndex(people);
+  if (index.size === 0) return DecorationSet.empty;
+  const names = [...index.keys()].sort((a, b) => b.length - a.length).map((n2) => escapeRe(n2).replace(/ /g, "\\s+"));
+  const re2 = new RegExp(`(?<![\\p{L}\\p{N}])(${names.join("|")})(?![\\p{L}\\p{N}])`, "giu");
+  const decos = [];
+  doc2.descendants((node, pos) => {
+    if (!node.isText || !node.text) return;
+    for (const m2 of node.text.matchAll(re2)) {
+      const person = index.get(m2[1].toLowerCase().replace(/\s+/g, " "));
+      if (!person || m2.index == null) continue;
+      decos.push(Decoration.inline(pos + m2.index, pos + m2.index + m2[0].length, {
+        class: "person-mention",
+        "data-person-id": String(person.id),
+        style: `--person-color: ${person.color}`,
+        title: person.name
+      }));
+    }
+  });
+  return DecorationSet.create(doc2, decos);
+}
+const PeopleHighlight = Extension.create({
+  name: "peopleHighlight",
+  addOptions() {
+    return { getPeople: () => [] };
+  },
+  addProseMirrorPlugins() {
+    const getPeople = () => this.options.getPeople();
+    return [new Plugin({
+      key: peopleHighlightKey,
+      state: {
+        init: (_, { doc: doc2 }) => buildDecorations(doc2, getPeople()),
+        apply: (tr, old) => tr.docChanged || tr.getMeta(peopleHighlightKey) ? buildDecorations(tr.doc, getPeople()) : old
+      },
+      props: { decorations(state) {
+        return peopleHighlightKey.getState(state);
+      } }
+    })];
+  }
+});
+function refreshPeopleHighlight(editor) {
+  if (!editor?.view) return;
+  editor.view.dispatch(editor.state.tr.setMeta(peopleHighlightKey, true));
+}
+function usePeopleNames() {
+  const refreshKey = useStore((s) => s.refreshKey);
+  const peopleRef = reactExports.useRef([]);
+  const [version2, setVersion] = reactExports.useState(0);
+  reactExports.useEffect(() => {
+    let cancelled = false;
+    window.api.people.list().then((list) => {
+      if (cancelled) return;
+      peopleRef.current = list.map((p2) => ({ id: p2.id, name: p2.name, color: p2.color }));
+      setVersion((v2) => v2 + 1);
+    }).catch(() => {
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+  return { peopleRef, version: version2 };
+}
 const PAGE_LIMIT = 60;
 function ReferencePickerModal({ excludeIds, onAdd, onClose }) {
   const [query, setQuery] = reactExports.useState("");
@@ -364358,8 +364513,11 @@ function TypeBadge({ type: type2 }) {
   }, children: type2 });
 }
 function RichTextView({ json }) {
+  const { peopleRef, version: version2 } = usePeopleNames();
+  const setActiveEntryId = useStore((s) => s.setActiveEntryId);
+  const openPerson = useStore((s) => s.openPerson);
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [StarterKit, EntryRef, PeopleHighlight.configure({ getPeople: () => peopleRef.current })],
     editable: false,
     content: (() => {
       try {
@@ -364377,7 +364535,21 @@ function RichTextView({ json }) {
       editor.commands.setContent(json);
     }
   }, [editor, json]);
-  return /* @__PURE__ */ jsxRuntimeExports.jsx(EditorContent, { editor });
+  reactExports.useEffect(() => {
+    refreshPeopleHighlight(editor);
+  }, [editor, version2]);
+  const onClick = (e) => {
+    const target = e.target;
+    const ref = target.closest("[data-entry-ref]");
+    if (ref) {
+      const id2 = Number(ref.dataset.entryRef);
+      if (id2) setActiveEntryId(id2);
+      return;
+    }
+    const person = target.closest("[data-person-id]");
+    if (person) openPerson(Number(person.dataset.personId));
+  };
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "journal-view", onClick, children: /* @__PURE__ */ jsxRuntimeExports.jsx(EditorContent, { editor }) });
 }
 function TypeIconBlock({ type: type2 }) {
   return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
@@ -365885,13 +366057,28 @@ function JournalModal() {
   const [saving, setSaving] = reactExports.useState(false);
   const [referencedEntries, setReferencedEntries] = reactExports.useState([]);
   const [pickerOpen, setPickerOpen] = reactExports.useState(false);
+  const [pickerMode, setPickerMode] = reactExports.useState("list");
+  const openInsertPicker = reactExports.useCallback(() => {
+    setPickerMode("insert");
+    setPickerOpen(true);
+  }, []);
+  const openInsertRef = reactExports.useRef(openInsertPicker);
+  openInsertRef.current = openInsertPicker;
+  const { peopleRef, version: peopleVersion } = usePeopleNames();
   const [confirmDiscardOpen, setConfirmDiscardOpen] = reactExports.useState(false);
   const isEdit = !!journalEditEntry;
   const initialSnapshotRef = reactExports.useRef(null);
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [
+      StarterKit,
+      EntryRef.configure({ onTrigger: () => openInsertRef.current() }),
+      PeopleHighlight.configure({ getPeople: () => peopleRef.current })
+    ],
     content: ""
   });
+  reactExports.useEffect(() => {
+    refreshPeopleHighlight(editor);
+  }, [editor, peopleVersion]);
   reactExports.useEffect(() => {
     if (journalModalOpen) return;
     initialSnapshotRef.current = null;
@@ -365961,7 +366148,8 @@ function JournalModal() {
           group_id: groupId
         });
       }
-      await window.api.entries.setReferences(entryId, referencedEntries.map((e) => e.id));
+      const refIds = [.../* @__PURE__ */ new Set([...referencedEntries.map((e) => e.id), ...entryRefIds(editor.getJSON())])];
+      await window.api.entries.setReferences(entryId, refIds);
       bumpRefreshKey();
       closeJournalModal();
     } finally {
@@ -366176,6 +366364,8 @@ function JournalModal() {
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { width: 1, background: "var(--border)", margin: "2px 4px", alignSelf: "stretch" } }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: editor.isActive("blockquote"), onPress: () => editor.chain().focus().toggleBlockquote().run(), title: "Blockquote", children: '"' }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: editor.isActive("code"), onPress: () => editor.chain().focus().toggleCode().run(), title: "Inline code", children: "`" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { width: 1, background: "var(--border)", margin: "2px 4px", alignSelf: "stretch" } }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: false, onPress: openInsertPicker, title: "Insert a file into the text (or type [[)", children: "📎 File" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { flex: 1 } }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: false, onPress: () => editor.chain().focus().undo().run(), title: "Undo", children: "↩" }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(TBtn, { active: false, onPress: () => editor.chain().focus().redo().run(), title: "Redo", children: "↪" })
@@ -366239,10 +366429,22 @@ function JournalModal() {
           {
             excludeIds: /* @__PURE__ */ new Set([
               ...journalEditEntry ? [journalEditEntry.id] : [],
-              ...referencedEntries.map((e) => e.id)
+              ...pickerMode === "list" ? referencedEntries.map((e) => e.id) : []
             ]),
-            onAdd: (added) => setReferencedEntries((prev) => [...prev, ...added]),
-            onClose: () => setPickerOpen(false)
+            onAdd: (added) => {
+              setReferencedEntries((prev) => [...prev, ...added.filter((a) => !prev.some((p2) => p2.id === a.id))]);
+              if (pickerMode === "insert" && editor) {
+                const chips = added.flatMap((e) => [
+                  { type: "entryRef", attrs: { id: e.id, title: e.title ?? e.original_file_name ?? e.type, type: e.type } },
+                  { type: "text", text: " " }
+                ]);
+                editor.chain().focus().insertContent(chips).run();
+              }
+            },
+            onClose: () => {
+              setPickerOpen(false);
+              setPickerMode("list");
+            }
           }
         ),
         confirmDiscardOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(

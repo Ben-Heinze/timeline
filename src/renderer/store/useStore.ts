@@ -41,6 +41,10 @@ interface TimelineStore {
   setVisibleRange: (range: [number, number]) => void
   setZoomLevel: (level: ZoomLevel) => void
   setActiveView: (view: ActiveView) => void
+  // Show a person in the People tab (e.g. from a highlighted name in a journal).
+  focusPersonId: number | null
+  openPerson: (id: number) => void
+  clearFocusPerson: () => void
   setHistogramBuckets: (buckets: Bucket[]) => void
   setGroups: (groups: Group[]) => void
   setSelection: (ids: Set<number>, lastId: number | null) => void
@@ -127,6 +131,9 @@ export const useStore = create<TimelineStore>((set) => ({
   setVisibleRange: (range) => set({ visibleRange: range }),
   setZoomLevel: (level) => set({ zoomLevel: level }),
   setActiveView: (view) => set({ activeView: view }),
+  focusPersonId: null,
+  openPerson: (id) => set({ activeView: 'people', focusPersonId: id, activeEntryId: null }),
+  clearFocusPerson: () => set({ focusPersonId: null }),
   setSettings: (s) => set({ settings: s }),
   setHistogramBuckets: (buckets) => set({ histogramBuckets: buckets }),
   setGroups: (groups) => set({ groups }),

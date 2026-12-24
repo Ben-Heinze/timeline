@@ -6,6 +6,7 @@ interface TiptapNode {
   type: string
   text?: string
   content?: TiptapNode[]
+  attrs?: Record<string, unknown>
 }
 
 // Leaf block types that end a line. Wrapper/container types (doc, bulletList,
@@ -24,6 +25,8 @@ export function extractPlainText(doc: TiptapNode): string {
   const walk = (node: TiptapNode) => {
     if (node.type === 'text') { current += node.text ?? ''; return }
     if (node.type === 'hardBreak') { current += '\n'; return }
+    // A file chip (journalExtensions.ts EntryRef) reads as its title in brackets.
+    if (node.type === 'entryRef') { current += `[${String(node.attrs?.title ?? '')}]`; return }
     for (const child of node.content ?? []) walk(child)
     if (LINE_BREAK_TYPES.has(node.type)) { blocks.push(current); current = '' }
   }

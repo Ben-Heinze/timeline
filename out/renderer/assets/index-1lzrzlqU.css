@@ -1075,3 +1075,29 @@ html[data-touch] [data-touch-exempt] {
 html[data-touch] ::-webkit-scrollbar { width: 18px; height: 18px; }
 /* No hover on touch: anything revealed only on hover stays visible. */
 html[data-touch] [data-hover-reveal] { opacity: 1 !important; visibility: visible !important; }
+
+/* ─── Journal: file chips and people names ───────────────────────────────── */
+.ProseMirror .entry-ref {
+  display: inline-block;
+  padding: 0 7px;
+  margin: 0 1px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 0.92em;
+  line-height: 1.5;
+  white-space: nowrap;
+  max-width: 24em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: baseline;
+}
+.ProseMirror .entry-ref.ProseMirror-selectednode { outline: 2px solid var(--accent); }
+.journal-view .entry-ref { cursor: pointer; }
+.journal-view .entry-ref:hover { border-color: var(--accent); }
+.ProseMirror .person-mention {
+  border-bottom: 2px solid var(--person-color, var(--accent));
+  border-radius: 1px;
+}
+.journal-view .person-mention { cursor: pointer; }
+.journal-view .person-mention:hover { background: var(--bg-subtle); }
