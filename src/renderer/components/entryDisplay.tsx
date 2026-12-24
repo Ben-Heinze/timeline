@@ -36,9 +36,10 @@ export const Thumb = React.memo(function Thumb({ entry, size }: { entry: Entry; 
         position: 'relative', width: size, height: size, borderRadius: 6, flexShrink: 0,
         background: TYPE_COLORS[entry.type] ?? '#555',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        fontSize: Math.max(9, Math.round(size * 0.3)), fontWeight: 700, color: '#fff', letterSpacing: 0.4,
+        fontSize: size < 28 ? Math.round(size * 0.55) : Math.max(9, Math.round(size * 0.3)), fontWeight: 700, color: '#fff', letterSpacing: 0.4,
       }}>
-        {TYPE_LABELS[entry.type] ?? '?'}
+        {/* Chips (~20px) have room for one letter; list rows (34px) for the three. */}
+        {size < 28 ? (TYPE_LABELS[entry.type] ?? '?')[0] : (TYPE_LABELS[entry.type] ?? '?')}
         <VolumeBadgeDot volumeId={entry.volume_id} />
       </div>
     )

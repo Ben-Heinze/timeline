@@ -146,3 +146,44 @@ export function refreshPeopleHighlight(editor: { state: any; view: any } | null)
   if (!editor?.view) return
   editor.view.dispatch(editor.state.tr.setMeta(peopleHighlightKey, true))
 }
+
+// ── File chips whose entry was deleted ──────────────────────────────────────
+
+export const missingRefsKey = new PluginKey<DecorationSet>('missingRefs')
+
+function missingDecorations(doc: PMNode, missing: Set<number>): DecorationSet {
+  if (missing.size === 0) return DecorationSet.empty
+  const decos: Decoration[] = []
+  doc.descendants((node, pos) => {
+    if (node.type.name === 'entryRef' && missing.has(node.attrs.id)) {
+      decos.push(Decoration.node(pos, pos + node.nodeSize, {
+        class: 'entry-ref-missing', title: 'This file is no longer in the library',
+      }))
+    }
+  })
+  return DecorationSet.create(doc, decos)
+}
+
+/** Strikes through file chips listed by getMissing(); refresh with refreshMissingRefs. */
+export const MissingRefs = Extension.create<{ getMissing: () => Set<number> }>({
+  name: 'missingRefs',
+  addOptions() { return { getMissing: () => new Set<number>() } },
+  addProseMirrorPlugins() {
+    const getMissing = () => this.options.getMissing()
+    return [new Plugin<DecorationSet>({
+      key: missingRefsKey,
+      state: {
+        init: (_, { doc }) => missingDecorations(doc, getMissing()),
+        apply: (tr, old) => (tr.docChanged || tr.getMeta(missingRefsKey))
+          ? missingDecorations(tr.doc, getMissing())
+          : old,
+      },
+      props: { decorations(state) { return missingRefsKey.getState(state) } },
+    })]
+  },
+})
+
+export function refreshMissingRefs(editor: { state: any; view: any } | null): void {
+  if (!editor?.view) return
+  editor.view.dispatch(editor.state.tr.setMeta(missingRefsKey, true))
+}

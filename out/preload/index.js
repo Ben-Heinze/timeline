@@ -49,6 +49,8 @@ electron.contextBridge.exposeInMainWorld("api", {
     recentlyAddedCount: (opts) => electron.ipcRenderer.invoke("entries:recentlyAddedCount", opts),
     references: (entryId) => electron.ipcRenderer.invoke("entries:references", entryId),
     setReferences: (entryId, refEntryIds) => electron.ipcRenderer.invoke("entries:setReferences", entryId, refEntryIds),
+    // Which of these ids are still in the library (for file chips in journals).
+    existingIds: (ids) => electron.ipcRenderer.invoke("entries:existingIds", ids),
     referencedBy: (entryId) => electron.ipcRenderer.invoke("entries:referencedBy", entryId),
     get: (id) => electron.ipcRenderer.invoke("entries:get", id),
     update: (id, patch) => electron.ipcRenderer.invoke("entries:update", id, patch),

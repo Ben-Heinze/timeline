@@ -84,6 +84,9 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.invoke('entries:references', entryId),
     setReferences: (entryId: number, refEntryIds: number[]): Promise<Entry[]> =>
       ipcRenderer.invoke('entries:setReferences', entryId, refEntryIds),
+    // Which of these ids are still in the library (for file chips in journals).
+    existingIds: (ids: number[]): Promise<number[]> =>
+      ipcRenderer.invoke('entries:existingIds', ids),
     referencedBy: (entryId: number): Promise<Entry[]> =>
       ipcRenderer.invoke('entries:referencedBy', entryId),
     get: (id: number) =>

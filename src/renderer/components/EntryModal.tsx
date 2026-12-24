@@ -1,7 +1,8 @@
-import React, { useEffect, useState, useCallback } from 'react'
+import React, { useEffect, useState, useCallback, useRef } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
-import { EntryRef, PeopleHighlight, refreshPeopleHighlight } from './journalExtensions'
+import { EntryRef, PeopleHighlight, MissingRefs, refreshPeopleHighlight } from './journalExtensions'
+import { useMissingRefs } from './useMissingRefs'
 import { usePeopleNames } from './usePeopleNames'
 import { useStore } from '../store/useStore'
 import type { Entry, Tag, FileInfo, Person, ShelfCategory, ShelfItemInfo, ShelfKind } from '../../shared/types'
@@ -39,9 +40,10 @@ function TypeBadge({ type }: { type: string }) {
 function RichTextView({ json }: { json: string }) {
   const { peopleRef, version } = usePeopleNames()
   const setActiveEntryId = useStore(s => s.setActiveEntryId)
+  const missingRef = useRef<Set<number>>(new Set())
   const openPerson = useStore(s => s.openPerson)
   const editor = useEditor({
-    extensions: [StarterKit, EntryRef, PeopleHighlight.configure({ getPeople: () => peopleRef.current })],
+    extensions: [StarterKit, EntryRef, PeopleHighlight.configure({ getPeople: () => peopleRef.current }), MissingRefs.configure({ getMissing: () => missingRef.current })],
     editable: false,
     content: (() => { try { return JSON.parse(json) } catch { return json } })(),
   })
@@ -53,12 +55,17 @@ function RichTextView({ json }: { json: string }) {
   }, [editor, json])
 
   useEffect(() => { refreshPeopleHighlight(editor) }, [editor, version])
+  useMissingRefs(editor, missingRef, json)
 
   // File chips open that entry; highlighted names open the person.
   const onClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement
     const ref = target.closest<HTMLElement>('[data-entry-ref]')
-    if (ref) { const id = Number(ref.dataset.entryRef); if (id) setActiveEntryId(id); return }
+    if (ref) {
+      const id = Number(ref.dataset.entryRef)
+      if (id && !missingRef.current.has(id)) setActiveEntryId(id)
+      return
+    }
     const person = target.closest<HTMLElement>('[data-person-id]')
     if (person) openPerson(Number(person.dataset.personId))
   }

@@ -56,6 +56,8 @@ export function registerEntryHandlers(): void {
     q.countRecentlyAdded(opts ?? {}))
   ipcMain.handle('entries:references', (_, entryId) =>
     q.getEntryReferences(entryId))
+  ipcMain.handle('entries:existingIds', (_, ids) =>
+    q.existingEntryIds(Array.isArray(ids) ? ids : []))
   ipcMain.handle('entries:setReferences', (_, entryId, refEntryIds) =>
     q.setEntryReferences(entryId, refEntryIds))
   ipcMain.handle('entries:referencedBy', (_, entryId) =>

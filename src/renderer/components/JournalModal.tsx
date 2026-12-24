@@ -5,7 +5,8 @@ import { useStore } from '../store/useStore'
 import type { Entry } from '../../shared/types'
 import { Thumb } from './entryDisplay'
 import ReferencePickerModal from './ReferencePickerModal'
-import { EntryRef, PeopleHighlight, refreshPeopleHighlight, entryRefIds } from './journalExtensions'
+import { EntryRef, PeopleHighlight, MissingRefs, refreshPeopleHighlight, entryRefIds } from './journalExtensions'
+import { useMissingRefs } from './useMissingRefs'
 import { usePeopleNames } from './usePeopleNames'
 
 function toDatetimeLocal(ms: number): string {
@@ -62,15 +63,18 @@ export default function JournalModal() {
     title: string; dateStr: string; groupId: number | null; contentJSON: string; refIds: string
   } | null>(null)
 
+  const missingRef = useRef<Set<number>>(new Set())
   const editor = useEditor({
     extensions: [
       StarterKit,
       EntryRef.configure({ onTrigger: () => openInsertRef.current() }),
       PeopleHighlight.configure({ getPeople: () => peopleRef.current }),
+      MissingRefs.configure({ getMissing: () => missingRef.current }),
     ],
     content: '',
   })
   useEffect(() => { refreshPeopleHighlight(editor) }, [editor, peopleVersion])
+  useMissingRefs(editor, missingRef, journalModalOpen ? (journalEditEntry?.id ?? 'new') : null)
 
   // Clear the form on close, so reopening never shows (or dirty-checks
   // against) the last session's discarded draft before the init below runs.

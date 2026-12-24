@@ -342804,12 +342804,12 @@ const Thumb = React$2.memo(function Thumb2({ entry, size }) {
       display: "flex",
       alignItems: "center",
       justifyContent: "center",
-      fontSize: Math.max(9, Math.round(size * 0.3)),
+      fontSize: size < 28 ? Math.round(size * 0.55) : Math.max(9, Math.round(size * 0.3)),
       fontWeight: 700,
       color: "#fff",
       letterSpacing: 0.4
     }, children: [
-      TYPE_LABELS$2[entry.type] ?? "?",
+      size < 28 ? (TYPE_LABELS$2[entry.type] ?? "?")[0] : TYPE_LABELS$2[entry.type] ?? "?",
       /* @__PURE__ */ jsxRuntimeExports.jsx(VolumeBadgeDot, { volumeId: entry.volume_id })
     ] });
   }
@@ -364371,6 +364371,78 @@ function refreshPeopleHighlight(editor) {
   if (!editor?.view) return;
   editor.view.dispatch(editor.state.tr.setMeta(peopleHighlightKey, true));
 }
+const missingRefsKey = new PluginKey("missingRefs");
+function missingDecorations(doc2, missing) {
+  if (missing.size === 0) return DecorationSet.empty;
+  const decos = [];
+  doc2.descendants((node, pos) => {
+    if (node.type.name === "entryRef" && missing.has(node.attrs.id)) {
+      decos.push(Decoration.node(pos, pos + node.nodeSize, {
+        class: "entry-ref-missing",
+        title: "This file is no longer in the library"
+      }));
+    }
+  });
+  return DecorationSet.create(doc2, decos);
+}
+const MissingRefs = Extension.create({
+  name: "missingRefs",
+  addOptions() {
+    return { getMissing: () => /* @__PURE__ */ new Set() };
+  },
+  addProseMirrorPlugins() {
+    const getMissing = () => this.options.getMissing();
+    return [new Plugin({
+      key: missingRefsKey,
+      state: {
+        init: (_, { doc: doc2 }) => missingDecorations(doc2, getMissing()),
+        apply: (tr, old) => tr.docChanged || tr.getMeta(missingRefsKey) ? missingDecorations(tr.doc, getMissing()) : old
+      },
+      props: { decorations(state) {
+        return missingRefsKey.getState(state);
+      } }
+    })];
+  }
+});
+function refreshMissingRefs(editor) {
+  if (!editor?.view) return;
+  editor.view.dispatch(editor.state.tr.setMeta(missingRefsKey, true));
+}
+function useMissingRefs(editor, missingRef, contentKey) {
+  const refreshKey = useStore((s) => s.refreshKey);
+  reactExports.useEffect(() => {
+    if (!editor) return;
+    let lastKey = null;
+    let cancelled = false;
+    const check = () => {
+      const ids = entryRefIds(editor.getJSON());
+      const key = ids.join(",");
+      if (key === lastKey) return;
+      lastKey = key;
+      if (ids.length === 0) {
+        if (missingRef.current.size) {
+          missingRef.current = /* @__PURE__ */ new Set();
+          refreshMissingRefs(editor);
+        }
+        return;
+      }
+      window.api.entries.existingIds(ids).then((found2) => {
+        if (cancelled) return;
+        const have = new Set(found2);
+        missingRef.current = new Set(ids.filter((id2) => !have.has(id2)));
+        refreshMissingRefs(editor);
+      }).catch(() => {
+      });
+    };
+    const t2 = setTimeout(check, 0);
+    editor.on("update", check);
+    return () => {
+      cancelled = true;
+      clearTimeout(t2);
+      editor.off("update", check);
+    };
+  }, [editor, refreshKey, contentKey, missingRef]);
+}
 function usePeopleNames() {
   const refreshKey = useStore((s) => s.refreshKey);
   const peopleRef = reactExports.useRef([]);
@@ -364652,9 +364724,10 @@ function TypeBadge({ type: type2 }) {
 function RichTextView({ json }) {
   const { peopleRef, version: version2 } = usePeopleNames();
   const setActiveEntryId = useStore((s) => s.setActiveEntryId);
+  const missingRef = reactExports.useRef(/* @__PURE__ */ new Set());
   const openPerson = useStore((s) => s.openPerson);
   const editor = useEditor({
-    extensions: [StarterKit, EntryRef, PeopleHighlight.configure({ getPeople: () => peopleRef.current })],
+    extensions: [StarterKit, EntryRef, PeopleHighlight.configure({ getPeople: () => peopleRef.current }), MissingRefs.configure({ getMissing: () => missingRef.current })],
     editable: false,
     content: (() => {
       try {
@@ -364675,12 +364748,13 @@ function RichTextView({ json }) {
   reactExports.useEffect(() => {
     refreshPeopleHighlight(editor);
   }, [editor, version2]);
+  useMissingRefs(editor, missingRef, json);
   const onClick = (e) => {
     const target = e.target;
     const ref = target.closest("[data-entry-ref]");
     if (ref) {
       const id2 = Number(ref.dataset.entryRef);
-      if (id2) setActiveEntryId(id2);
+      if (id2 && !missingRef.current.has(id2)) setActiveEntryId(id2);
       return;
     }
     const person = target.closest("[data-person-id]");
@@ -366205,17 +366279,20 @@ function JournalModal() {
   const [confirmDiscardOpen, setConfirmDiscardOpen] = reactExports.useState(false);
   const isEdit = !!journalEditEntry;
   const initialSnapshotRef = reactExports.useRef(null);
+  const missingRef = reactExports.useRef(/* @__PURE__ */ new Set());
   const editor = useEditor({
     extensions: [
       StarterKit,
       EntryRef.configure({ onTrigger: () => openInsertRef.current() }),
-      PeopleHighlight.configure({ getPeople: () => peopleRef.current })
+      PeopleHighlight.configure({ getPeople: () => peopleRef.current }),
+      MissingRefs.configure({ getMissing: () => missingRef.current })
     ],
     content: ""
   });
   reactExports.useEffect(() => {
     refreshPeopleHighlight(editor);
   }, [editor, peopleVersion]);
+  useMissingRefs(editor, missingRef, journalModalOpen ? journalEditEntry?.id ?? "new" : null);
   reactExports.useEffect(() => {
     if (journalModalOpen) return;
     initialSnapshotRef.current = null;

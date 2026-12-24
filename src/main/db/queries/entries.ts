@@ -258,12 +258,22 @@ export function getEntryReferences(entryId: number): Entry[] {
   `).all(entryId) as Entry[]
 }
 
+/** The subset of ids that are still in the library. */
+export function existingEntryIds(ids: number[]): number[] {
+  const clean = [...new Set(ids)].filter(Number.isInteger)
+  if (clean.length === 0) return []
+  return getDb().prepare(`SELECT id FROM entries WHERE id IN (${clean.map(() => '?').join(', ')})`).pluck().all(...clean) as number[]
+}
+
 export function setEntryReferences(entryId: number, refEntryIds: number[]): Entry[] {
   const db = getDb()
   const ids = refEntryIds.filter(id => id !== entryId)
   db.transaction(() => {
     db.prepare('DELETE FROM entry_references WHERE entry_id = ?').run(entryId)
-    const ins = db.prepare('INSERT OR IGNORE INTO entry_references (entry_id, ref_entry_id) VALUES (?, ?)')
+    // Only ids that still exist: a journal can hold a chip for a since-deleted
+    // file, and a foreign-key failure (which OR IGNORE doesn't cover) would
+    // otherwise abort the whole save.
+    const ins = db.prepare('INSERT OR IGNORE INTO entry_references (entry_id, ref_entry_id) SELECT ?, id FROM entries WHERE id = ?')
     for (const id of ids) ins.run(entryId, id)
   })()
   return getEntryReferences(entryId)

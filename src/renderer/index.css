@@ -440,3 +440,10 @@ html[data-touch] [data-hover-reveal] { opacity: 1 !important; visibility: visibl
 }
 .journal-view .person-mention { cursor: pointer; }
 .journal-view .person-mention:hover { background: var(--bg-subtle); }
+.ProseMirror .entry-ref.entry-ref-missing {
+  text-decoration: line-through;
+  opacity: 0.55;
+  border-style: dashed;
+}
+.journal-view .entry-ref.entry-ref-missing { cursor: default; }
+.journal-view .entry-ref.entry-ref-missing:hover { border-color: var(--border); }

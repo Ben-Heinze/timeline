@@ -82,3 +82,25 @@ test('a deleted person stops being highlighted', async () => {
   await h.win.locator('[data-entry-id]', { hasText: 'Day at the coast' }).last().dblclick()
   await expect(h.win.locator('.journal-view .person-mention')).toHaveCount(1)   // only Bob Jones
 })
+
+test('a chip whose file was deleted is struck through, opens nothing, and the journal still saves', async () => {
+  await api('entries.delete', [photoId])
+  await reload(h.win)
+  await gotoTab(h.win, 'Files')
+  await h.win.locator('[data-entry-id]', { hasText: 'Day at the coast' }).last().dblclick()
+  const chip = h.win.locator('.journal-view .entry-ref')
+  await expect(chip).toHaveClass(/entry-ref-missing/)
+  await chip.click()
+  await expect(h.win.locator('.journal-view')).toBeVisible()          // still on the journal
+  // Editing and saving used to fail: the chip's id went into entry_references,
+  // and the foreign key rejected it.
+  await h.win.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(h.win.locator('.ProseMirror .entry-ref.entry-ref-missing')).toHaveCount(1)
+  await h.win.locator('.ProseMirror').click()
+  await h.win.keyboard.press('End')
+  await h.win.keyboard.type(' Edited later.')
+  await h.win.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(h.win.getByPlaceholder('Title (optional)')).not.toBeVisible()
+  const journal = (await api<{ id: number; plain_text: string }[]>('entries.listAll', { filters: { text: 'Edited later' }, sortBy: 'date', sortDir: 'desc' }))
+  expect(journal).toHaveLength(1)
+})

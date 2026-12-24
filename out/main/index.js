@@ -832,12 +832,17 @@ function getEntryReferences(entryId) {
     ORDER BY e.timestamp DESC
   `).all(entryId);
 }
+function existingEntryIds(ids) {
+  const clean = [...new Set(ids)].filter(Number.isInteger);
+  if (clean.length === 0) return [];
+  return getDb().prepare(`SELECT id FROM entries WHERE id IN (${clean.map(() => "?").join(", ")})`).pluck().all(...clean);
+}
 function setEntryReferences(entryId, refEntryIds) {
   const db2 = getDb();
   const ids = refEntryIds.filter((id) => id !== entryId);
   db2.transaction(() => {
     db2.prepare("DELETE FROM entry_references WHERE entry_id = ?").run(entryId);
-    const ins = db2.prepare("INSERT OR IGNORE INTO entry_references (entry_id, ref_entry_id) VALUES (?, ?)");
+    const ins = db2.prepare("INSERT OR IGNORE INTO entry_references (entry_id, ref_entry_id) SELECT ?, id FROM entries WHERE id = ?");
     for (const id of ids) ins.run(entryId, id);
   })();
   return getEntryReferences(entryId);
@@ -3002,6 +3007,7 @@ function registerEntryHandlers() {
   electron.ipcMain.handle("entries:recentlyAdded", (_, opts) => getRecentlyAdded(opts));
   electron.ipcMain.handle("entries:recentlyAddedCount", (_, opts) => countRecentlyAdded(opts ?? {}));
   electron.ipcMain.handle("entries:references", (_, entryId) => getEntryReferences(entryId));
+  electron.ipcMain.handle("entries:existingIds", (_, ids) => existingEntryIds(Array.isArray(ids) ? ids : []));
   electron.ipcMain.handle("entries:setReferences", (_, entryId, refEntryIds) => setEntryReferences(entryId, refEntryIds));
   electron.ipcMain.handle("entries:referencedBy", (_, entryId) => getEntryReferencedBy(entryId));
   electron.ipcMain.handle("entries:get", (_, id) => getEntry(id));

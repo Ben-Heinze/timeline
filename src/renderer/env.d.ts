@@ -46,6 +46,7 @@ interface Api {
     recentlyAddedCount: (opts: { groupId?: number }) => Promise<number>
     references: (entryId: number) => Promise<Entry[]>
     setReferences: (entryId: number, refEntryIds: number[]) => Promise<Entry[]>
+    existingIds: (ids: number[]) => Promise<number[]>
     referencedBy: (entryId: number) => Promise<Entry[]>
     get: (id: number) => Promise<Entry | null>
     update: (id: number, patch: Record<string, unknown>) => Promise<void>
