@@ -4,6 +4,7 @@ import { getFilesPath, getLibraryPath } from './library'
 import { computeFileHash } from './ingest'
 import { getEntry, updateEntry, getJournalsNeedingFile } from './db/queries/entries'
 import { extractPlainText } from './richText'
+import { noteSelfWrite } from './sync/selfWrites'
 
 const JOURNAL_DIR_NAME = 'Journal Entries'
 
@@ -57,6 +58,7 @@ export async function syncJournalFile(entryId: number): Promise<void> {
     destPath = await uniquePath(dir, stem, '.txt')
   }
 
+  noteSelfWrite(destPath)
   await fs.writeFile(destPath, text, 'utf8')
   const hash = await computeFileHash(destPath)
   const relPath = path.relative(getLibraryPath(), destPath).split(path.sep).join('/')

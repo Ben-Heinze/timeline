@@ -639,10 +639,10 @@ function getHistogram(from, to, zoomLevel, groupId) {
         }
         end = ranges[i][1];
       }
-      const key = gid == null ? type : type + gid;
-      const b = tally.get(key);
+      const key2 = gid == null ? type : type + gid;
+      const b = tally.get(key2);
       if (b) b.count++;
-      else tally.set(key, { bucket_start: ranges[i][0], group_id: gid, type, count: 1 });
+      else tally.set(key2, { bucket_start: ranges[i][0], group_id: gid, type, count: 1 });
     }
     flush();
     return out;
@@ -1200,6 +1200,28 @@ async function writePhotoGPS(absPath, latitude, longitude) {
     { writeArgs: ["-overwrite_original"] }
   );
 }
+const TTL_MS = 6e4;
+const recent = /* @__PURE__ */ new Map();
+let lastPrune = 0;
+const key = (p) => path.resolve(p);
+function noteSelfWrite(absPath) {
+  const now = Date.now();
+  recent.set(key(absPath), now + TTL_MS);
+  if (now - lastPrune > TTL_MS) {
+    lastPrune = now;
+    for (const [k, until] of recent) if (until < now) recent.delete(k);
+  }
+}
+function isSelfWrite(absPath) {
+  const k = key(absPath);
+  const until = recent.get(k);
+  if (until == null) return false;
+  if (until < Date.now()) {
+    recent.delete(k);
+    return false;
+  }
+  return true;
+}
 function mountPathForVolumeId(volumeId) {
   const vol = getVolumeById(volumeId);
   return vol ? getMountPathForSerial(vol.volume_serial) : null;
@@ -1417,6 +1439,7 @@ async function copyWithUniqueName(sourcePath, destDir, fileName) {
   for (let n = 1; ; n++) {
     const destName = n === 1 ? fileName : `${stem} (${n})${ext}`;
     try {
+      noteSelfWrite(path.join(destDir, destName));
       await fs$1.copyFile(sourcePath, path.join(destDir, destName), fs$1.constants.COPYFILE_EXCL);
       return destName;
     } catch (err) {
@@ -1837,9 +1860,12 @@ function startWatcher() {
     ignoreInitial: true,
     persistent: true,
     depth: 99,
-    awaitWriteFinish: { stabilityThreshold: 1e3, pollInterval: 500 }
+    awaitWriteFinish: { stabilityThreshold: 1e3, pollInterval: 500 },
+    // Skip files the app wrote itself (see selfWrites.ts).
+    ignored: (p) => isSelfWrite(p)
   });
   watcher.on("add", async (filePath) => {
+    if (isSelfWrite(filePath)) return;
     const wins = electron.BrowserWindow.getAllWindows();
     let mode = "copy";
     let volumeId = null;
@@ -2366,6 +2392,7 @@ async function syncJournalFile(entryId) {
     const stem = sanitizeFileName$1(entry.title ?? "") || `Journal ${new Date(entry.timestamp).toISOString().slice(0, 10)}`;
     destPath = await uniquePath(dir, stem, ".txt");
   }
+  noteSelfWrite(destPath);
   await fs$1.writeFile(destPath, text, "utf8");
   const hash = await computeFileHash(destPath);
   const relPath = path.relative(getLibraryPath(), destPath).split(path.sep).join("/");
@@ -2448,17 +2475,17 @@ async function analyze(s, onProgress) {
       } catch {
       }
     }
-    const key = e.content_hash == null ? null : e.type === "journal" ? `${e.content_hash}@${e.timestamp}` : e.content_hash;
+    const key2 = e.content_hash == null ? null : e.type === "journal" ? `${e.content_hash}@${e.timestamp}` : e.content_hash;
     const existing = e.content_hash ? e.type === "journal" ? findJournal.get(e.content_hash, e.timestamp) : findByHash.get(e.content_hash) : findByShape.get(e.type, e.timestamp, e.title);
     if (existing) {
       const canRelink = !!existing.is_missing && existing.import_mode === "copy" && archivePath !== null;
       plan.push({ src: e, action: canRelink ? "relink" : "duplicate", existingId: existing.id, archivePath });
       entriesDuplicate++;
-    } else if (key != null && newByKey.has(key)) {
-      plan.push({ src: e, action: "dup-of-new", dupOfSrcId: newByKey.get(key), archivePath });
+    } else if (key2 != null && newByKey.has(key2)) {
+      plan.push({ src: e, action: "dup-of-new", dupOfSrcId: newByKey.get(key2), archivePath });
       entriesDuplicate++;
     } else {
-      if (key != null) newByKey.set(key, e.id);
+      if (key2 != null) newByKey.set(key2, e.id);
       plan.push({ src: e, action: "new", archivePath });
       entriesNew++;
       if (e.file_path && !archivePath) entriesMissingFile++;
@@ -2991,7 +3018,10 @@ function registerEntryHandlers() {
       }
     }
     try {
-      if (path.resolve(dest) !== path.resolve(abs)) await fs$1.rename(abs, dest);
+      if (path.resolve(dest) !== path.resolve(abs)) {
+        noteSelfWrite(dest);
+        await fs$1.rename(abs, dest);
+      }
     } catch (err) {
       updateEntry(id, { title });
       return { ok: false, fileRenamed: false, error: `Could not rename the file on disk: ${err.message}` };
@@ -3068,8 +3098,8 @@ function registerEntryHandlers() {
     const entries = ids.map((id) => getEntry(id)).filter(Boolean);
     const libraryPath = getLibraryPath();
     for (const entry of entries) {
-      for (const key of ["thumbnail_small", "thumbnail_medium", "thumbnail_large"]) {
-        const rel = entry[key];
+      for (const key2 of ["thumbnail_small", "thumbnail_medium", "thumbnail_large"]) {
+        const rel = entry[key2];
         if (!rel) continue;
         try {
           await fs$1.unlink(path.join(libraryPath, rel));
@@ -3625,6 +3655,7 @@ async function renameWithUniqueName(sourceAbs, destDir, fileName) {
       continue;
     } catch {
     }
+    noteSelfWrite(destPath);
     try {
       await fs.promises.rename(sourceAbs, destPath);
     } catch (err) {
@@ -4008,6 +4039,7 @@ async function generateTestData() {
       const fileName = `test_${runId}_${String(n + 1).padStart(4, "0")}${ext}`;
       const content = `timeline test file ${runId} ${n + 1}
 `;
+      noteSelfWrite(path.join(destDir, fileName));
       await fs$1.writeFile(path.join(destDir, fileName), content);
       const { latitude, longitude } = decideLocation(type, slot.theme);
       pending.push({

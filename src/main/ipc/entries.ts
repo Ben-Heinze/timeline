@@ -8,6 +8,7 @@ import { computeFileHash, rescanLibrary } from '../ingest'
 import { syncJournalFile, backfillJournalFiles } from '../journalExport'
 import { writePhotoDate, writePhotoGPS } from '../exif'
 import type { SetDateParams, SetDateResult, SetLocationParams, SetLocationResult, RescanResult, RenameEntryResult } from '../../shared/types'
+import { noteSelfWrite } from '../sync/selfWrites'
 
 // Strip characters that are illegal or unsafe in a file name (path separators,
 // Windows-reserved chars, control chars, leading dots) so a user-typed title can
@@ -112,7 +113,7 @@ export function registerEntryHandlers(): void {
     }
 
     try {
-      if (path.resolve(dest) !== path.resolve(abs)) await fs.rename(abs, dest)
+      if (path.resolve(dest) !== path.resolve(abs)) { noteSelfWrite(dest); await fs.rename(abs, dest) }
     } catch (err) {
       // Leave the DB pointing at the still-existing original; only the title moved.
       q.updateEntry(id, { title })

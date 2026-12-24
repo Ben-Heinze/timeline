@@ -13,6 +13,7 @@ import { getMountPathForSerial } from '../volumes'
 import { resolveEntryAbsolutePath } from '../volumes/paths'
 import { extractRawPreview, readRawMetadata, readVideoMetadata } from '../exif'
 import type { Entry, EntryType, IngestProgressEvent, IngestFailure, RescanProgressEvent, RescanResult } from '../../shared/types'
+import { noteSelfWrite } from '../sync/selfWrites'
 
 /** Current mount path for a volume id, or null if unknown/not connected. */
 function mountPathForVolumeId(volumeId: number): string | null {
@@ -228,6 +229,7 @@ export async function copyWithUniqueName(sourcePath: string, destDir: string, fi
   for (let n = 1; ; n++) {
     const destName = n === 1 ? fileName : `${stem} (${n})${ext}`
     try {
+      noteSelfWrite(path.join(destDir, destName))
       await fs.copyFile(sourcePath, path.join(destDir, destName), fs.constants.COPYFILE_EXCL)
       return destName
     } catch (err) {

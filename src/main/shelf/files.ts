@@ -5,6 +5,7 @@ import { getFilesPath, getLibraryPath } from '../library'
 import { getEntry, updateEntry } from '../db/queries/entries'
 import { rewriteCopyFilePathPrefix } from '../db/queries/shelf'
 import type { ShelfCategory, ShelfKind, ShelfMoveResult } from '../../shared/types'
+import { noteSelfWrite } from '../sync/selfWrites'
 
 // On-disk shelf roots. Lowercase on purpose: the library can live on a
 // case-insensitive filesystem and files/books/ already exists — creating
@@ -50,6 +51,7 @@ export async function renameWithUniqueName(sourceAbs: string, destDir: string, f
       await fs.access(destPath)
       continue // name taken → next suffix
     } catch { /* free */ }
+    noteSelfWrite(destPath)
     try {
       await fs.rename(sourceAbs, destPath)
     } catch (err) {

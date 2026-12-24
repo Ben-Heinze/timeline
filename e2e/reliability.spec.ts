@@ -147,6 +147,24 @@ test('data and settings survive a restart', async () => {
   expect((await api<{ histogramHeight: number }>('settings.get')).histogramHeight).toBe(333)
 })
 
+test('the folder watcher imports files the user adds, and skips the app\'s own writes', async () => {
+  await h.win.evaluate(() => {
+    const w = window as any
+    w.__watcherIngests = 0
+    w.api.sync.onWatcherIngest(() => { w.__watcherIngests++ })
+  })
+  // The app's own writes: 30 journals, each exporting a .txt into files/.
+  await seed(h.win, [], Array.from({ length: 30 }, (_, i) => ({ type: 'journal' as const, timestamp: Date.UTC(2022, 0, 1 + i), title: `own write ${i}`, body: `body ${i}` })))
+  await h.win.waitForTimeout(3000)   // past awaitWriteFinish
+  expect(await h.win.evaluate(() => (window as any).__watcherIngests), 'watcher runs for app-written files').toBe(0)
+  // A file the user drops into the library by hand.
+  const filesDir = path.join(path.dirname(findFile(h.dataDir, 'timeline.db')!), 'files')
+  fs.mkdirSync(path.join(filesDir, 'dropped'), { recursive: true })
+  fs.writeFileSync(path.join(filesDir, 'dropped', 'user-note.txt'), 'dropped by hand')
+  await expect.poll(async () => (await api<{ title: string }[]>('entries.listAll', { filters: { text: 'user-note' }, sortBy: 'date', sortDir: 'desc' })).length, { timeout: 15_000 }).toBe(1)
+  expect(await h.win.evaluate(() => (window as any).__watcherIngests)).toBe(1)
+})
+
 test('upgrading a library backfills searchable journal text', async () => {
   await seed(h.win, [], [
     { type: 'journal', timestamp: Date.UTC(2020, 1, 2), title: 'old diary', body: 'zephyrine morning' },
