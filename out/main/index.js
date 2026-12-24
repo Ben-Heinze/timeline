@@ -2949,7 +2949,6 @@ function registerEntryHandlers() {
   });
   electron.ipcMain.handle("entries:delete", async (_, ids) => {
     const entries = ids.map((id) => getEntry(id)).filter(Boolean);
-    deleteEntries(ids);
     const libraryPath = getLibraryPath();
     for (const entry of entries) {
       for (const key of ["thumbnail_small", "thumbnail_medium", "thumbnail_large"]) {
@@ -2967,6 +2966,7 @@ function registerEntryHandlers() {
         }
       }
     }
+    deleteEntries(ids);
   });
   electron.ipcMain.handle("entries:create", async (_, data) => {
     const id = insertEntry({

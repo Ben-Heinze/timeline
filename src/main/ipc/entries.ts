@@ -213,8 +213,13 @@ export function registerEntryHandlers(): void {
 
   ipcMain.handle('entries:delete', async (_, ids: number[]) => {
     const entries = (ids as number[]).map(id => q.getEntry(id)).filter(Boolean)
-    q.deleteEntries(ids)
 
+    // Remove files first and the rows last. files/ is watched (src/main/sync),
+    // and a file that appeared there in the last ~1s is still queued for the
+    // watcher's ingest, which dedupes by content_hash. While the rows exist the
+    // dedupe skips those files; once a file is trashed, ingest fails to read it.
+    // Deleting the rows first left a window where queued files came back as new
+    // "document" entries.
     const libraryPath = getLibraryPath()
     for (const entry of entries) {
       for (const key of ['thumbnail_small', 'thumbnail_medium', 'thumbnail_large'] as const) {
@@ -229,6 +234,7 @@ export function registerEntryHandlers(): void {
         try { await shell.trashItem(path.join(libraryPath, entry!.file_path)) } catch {}
       }
     }
+    q.deleteEntries(ids)
   })
 
   ipcMain.handle('entries:create', async (_, data) => {
