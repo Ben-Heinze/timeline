@@ -134,12 +134,17 @@ export function listAllEntries(opts: ListScope & {
   const paginated = Number.isFinite(opts.limit as number) && Number.isFinite(opts.offset as number)
   const pageSql = paginated ? 'LIMIT @limit OFFSET @offset' : ''
   if (paginated) { params.limit = opts.limit; params.offset = opts.offset }
+  // Pages also carry each entry's tag names, alphabetical, for the list view's
+  // Tags column (one indexed lookup per row on the page; skipped for full fetches).
+  const tagNamesSql = paginated
+    ? `, (SELECT group_concat(name, ', ') FROM (SELECT t.name FROM entry_tags x JOIN tags t ON t.id = x.tag_id WHERE x.entry_id = e.id ORDER BY t.name)) AS tag_names`
+    : ''
 
   if (opts.sortBy === 'tag') {
     // Sort by the alphabetically-first tag on each entry; entries with no tags always go last.
     // Aliases differ from the tag *filter* join (et/gt) so both can coexist.
     return getDb().prepare(`
-      SELECT e.*
+      SELECT e.*${tagNamesSql}
       FROM ${fromSql}
       LEFT JOIN entry_tags sort_et ON sort_et.entry_id = e.id
       LEFT JOIN tags sort_t ON sort_t.id = sort_et.tag_id
@@ -161,7 +166,7 @@ export function listAllEntries(opts: ListScope & {
     ? `e.timestamp ${dir}, e.id ${dir}`
     : dir === 'ASC' ? `${col} ASC, e.timestamp DESC, e.id ASC` : `${col} DESC, e.timestamp ASC, e.id DESC`
   return getDb().prepare(`
-    SELECT e.* FROM ${fromSql}
+    SELECT e.*${tagNamesSql} FROM ${fromSql}
     ${whereSql}
     ${groupSql}
     ORDER BY ${order}

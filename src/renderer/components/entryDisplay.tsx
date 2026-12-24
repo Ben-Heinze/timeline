@@ -29,6 +29,20 @@ export const Thumb = React.memo(function Thumb({ entry, size }: { entry: Entry; 
       </div>
     )
   }
+  if (size < 48) {
+    // List rows: the badge-in-a-box design would shrink the label to a few px.
+    return (
+      <div style={{
+        position: 'relative', width: size, height: size, borderRadius: 6, flexShrink: 0,
+        background: TYPE_COLORS[entry.type] ?? '#555',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        fontSize: Math.max(9, Math.round(size * 0.3)), fontWeight: 700, color: '#fff', letterSpacing: 0.4,
+      }}>
+        {TYPE_LABELS[entry.type] ?? '?'}
+        <VolumeBadgeDot volumeId={entry.volume_id} />
+      </div>
+    )
+  }
   const badge = Math.round(size * 0.4)
   return (
     <div style={{
@@ -148,17 +162,44 @@ export const GridCell = React.memo(function GridCell({ size, ...props }: RowComm
   )
 })
 
-export const ListRow = React.memo(function ListRow(props: RowCommonProps) {
+// Optional list columns, shown when there's room (FilesView decides by width).
+export interface ListColumns { group: boolean; tags: boolean; length: boolean }
+export const LIST_ICON = 34
+export const NO_EXTRA_COLUMNS: ListColumns = { group: false, tags: false, length: false }
+
+/** The grid template shared by list rows and the list's column header. */
+export function listGridTemplate(c: ListColumns): string {
+  return [
+    `${LIST_ICON}px`, 'minmax(160px, 1fr)',
+    c.group ? '150px' : '', c.tags ? 'minmax(120px, 200px)' : '',
+    '84px', c.length ? '60px' : '', '172px',
+  ].filter(Boolean).join(' ')
+}
+
+export function formatDuration(s: number | null): string {
+  if (s == null || !(s > 0)) return ''
+  const t = Math.round(s), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`
+}
+
+const cellText: React.CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }
+
+export const ListRow = React.memo(function ListRow({ columns = NO_EXTRA_COLUMNS, group, ...props }: RowCommonProps & {
+  columns?: ListColumns
+  group?: { name: string; color: string } | null
+}) {
   const { entry, selected } = props
   const press = useItemPress(props)
+  // The file's own name under the title, when the title isn't just that name.
+  const fileName = entry.original_file_name && entry.original_file_name !== entry.title ? entry.original_file_name : null
   return (
     <div
       data-entry-id={entry.id}
       data-selected={selected ? '1' : '0'}
       {...press}
       style={{
-        display: 'grid',
-        gridTemplateColumns: '32px 1fr 90px 180px',
+        display: 'grid', height: '100%', boxSizing: 'border-box',
+        gridTemplateColumns: listGridTemplate(columns),
         alignItems: 'center', gap: 12,
         padding: '5px 14px',
         background: selected ? 'var(--bg-entry-sel)' : 'transparent',
@@ -167,12 +208,22 @@ export const ListRow = React.memo(function ListRow(props: RowCommonProps) {
         fontSize: 13,
       }}
     >
-      <Thumb entry={entry} size={26} />
-      <span style={{
-        color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-      }}>
-        {entry.title ?? entry.file_path ?? entry.type}
-      </span>
+      <Thumb entry={entry} size={LIST_ICON} />
+      <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <span style={{ ...cellText, color: 'var(--text)' }}>{entry.title ?? entry.file_path ?? entry.type}</span>
+        {fileName && <span style={{ ...cellText, fontSize: 11, color: 'var(--text-4)' }}>{fileName}</span>}
+      </div>
+      {columns.group && (
+        <span data-col="group" style={{ ...cellText, fontSize: 12, color: 'var(--text-2)', display: 'flex', alignItems: 'center', gap: 6 }}>
+          {group && <i style={{ width: 8, height: 8, borderRadius: 2, background: group.color, flexShrink: 0 }} />}
+          <span style={cellText}>{group?.name ?? ''}</span>
+        </span>
+      )}
+      {columns.tags && (
+        <span data-col="tags" title={entry.tag_names ?? undefined} style={{ ...cellText, fontSize: 12, color: 'var(--text-3)' }}>
+          {entry.tag_names ?? ''}
+        </span>
+      )}
       <span style={{
         fontSize: 10, fontWeight: 700, letterSpacing: 0.6, textTransform: 'uppercase',
         color: '#fff', background: TYPE_COLORS[entry.type] ?? '#555',
@@ -180,6 +231,11 @@ export const ListRow = React.memo(function ListRow(props: RowCommonProps) {
       }}>
         {entry.type}
       </span>
+      {columns.length && (
+        <span data-col="length" style={{ fontSize: 12, color: 'var(--text-3)', fontVariantNumeric: 'tabular-nums' }}>
+          {formatDuration(entry.duration_seconds)}
+        </span>
+      )}
       <span style={{ color: 'var(--text-3)', fontSize: 12 }}>
         {new Date(entry.timestamp).toLocaleString('en-US', {
           month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit',

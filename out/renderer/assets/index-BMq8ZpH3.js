@@ -342793,6 +342793,26 @@ const Thumb = React$2.memo(function Thumb2({ entry, size }) {
       /* @__PURE__ */ jsxRuntimeExports.jsx(VolumeBadgeDot, { volumeId: entry.volume_id })
     ] });
   }
+  if (size < 48) {
+    return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
+      position: "relative",
+      width: size,
+      height: size,
+      borderRadius: 6,
+      flexShrink: 0,
+      background: TYPE_COLORS$2[entry.type] ?? "#555",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      fontSize: Math.max(9, Math.round(size * 0.3)),
+      fontWeight: 700,
+      color: "#fff",
+      letterSpacing: 0.4
+    }, children: [
+      TYPE_LABELS$2[entry.type] ?? "?",
+      /* @__PURE__ */ jsxRuntimeExports.jsx(VolumeBadgeDot, { volumeId: entry.volume_id })
+    ] });
+  }
   const badge = Math.round(size * 0.4);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
     position: "relative",
@@ -342915,9 +342935,29 @@ const GridCell = React$2.memo(function GridCell2({ size, ...props }) {
     }
   );
 });
-const ListRow = React$2.memo(function ListRow2(props) {
+const LIST_ICON = 34;
+const NO_EXTRA_COLUMNS = { group: false, tags: false, length: false };
+function listGridTemplate(c) {
+  return [
+    `${LIST_ICON}px`,
+    "minmax(160px, 1fr)",
+    c.group ? "150px" : "",
+    c.tags ? "minmax(120px, 200px)" : "",
+    "84px",
+    c.length ? "60px" : "",
+    "172px"
+  ].filter(Boolean).join(" ");
+}
+function formatDuration$1(s) {
+  if (s == null || !(s > 0)) return "";
+  const t2 = Math.round(s), h = Math.floor(t2 / 3600), m2 = Math.floor(t2 % 3600 / 60), sec = t2 % 60;
+  return h ? `${h}:${String(m2).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m2}:${String(sec).padStart(2, "0")}`;
+}
+const cellText = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 };
+const ListRow = React$2.memo(function ListRow2({ columns = NO_EXTRA_COLUMNS, group, ...props }) {
   const { entry, selected } = props;
   const press = useItemPress(props);
+  const fileName = entry.original_file_name && entry.original_file_name !== entry.title ? entry.original_file_name : null;
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(
     "div",
     {
@@ -342926,7 +342966,9 @@ const ListRow = React$2.memo(function ListRow2(props) {
       ...press,
       style: {
         display: "grid",
-        gridTemplateColumns: "32px 1fr 90px 180px",
+        height: "100%",
+        boxSizing: "border-box",
+        gridTemplateColumns: listGridTemplate(columns),
         alignItems: "center",
         gap: 12,
         padding: "5px 14px",
@@ -342937,13 +342979,16 @@ const ListRow = React$2.memo(function ListRow2(props) {
         fontSize: 13
       },
       children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(Thumb, { entry, size: 26 }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
-          color: "var(--text)",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap"
-        }, children: entry.title ?? entry.file_path ?? entry.type }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx(Thumb, { entry, size: LIST_ICON }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }, children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { ...cellText, color: "var(--text)" }, children: entry.title ?? entry.file_path ?? entry.type }),
+          fileName && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { ...cellText, fontSize: 11, color: "var(--text-4)" }, children: fileName })
+        ] }),
+        columns.group && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { "data-col": "group", style: { ...cellText, fontSize: 12, color: "var(--text-2)", display: "flex", alignItems: "center", gap: 6 }, children: [
+          group && /* @__PURE__ */ jsxRuntimeExports.jsx("i", { style: { width: 8, height: 8, borderRadius: 2, background: group.color, flexShrink: 0 } }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: cellText, children: group?.name ?? "" })
+        ] }),
+        columns.tags && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "data-col": "tags", title: entry.tag_names ?? void 0, style: { ...cellText, fontSize: 12, color: "var(--text-3)" }, children: entry.tag_names ?? "" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
           fontSize: 10,
           fontWeight: 700,
@@ -342955,6 +343000,7 @@ const ListRow = React$2.memo(function ListRow2(props) {
           padding: "2px 6px",
           justifySelf: "start"
         }, children: entry.type }),
+        columns.length && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { "data-col": "length", style: { fontSize: 12, color: "var(--text-3)", fontVariantNumeric: "tabular-nums" }, children: formatDuration$1(entry.duration_seconds) }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { color: "var(--text-3)", fontSize: 12 }, children: new Date(entry.timestamp).toLocaleString("en-US", {
           month: "short",
           day: "numeric",
@@ -343003,7 +343049,7 @@ function monthYearLabel(ms) {
 }
 const ROW_GAP = 8;
 const H_PADDING$1 = 12;
-const LIST_ROW_HEIGHT = 38;
+const LIST_ROW_HEIGHT = 48;
 const HEADER_ROW_HEIGHT = 34;
 const OVERSCAN_PX$1 = 600;
 const PAGE_SIZE$1 = 300;
@@ -343215,6 +343261,34 @@ function FilesView() {
     return out;
   }, [rows]);
   const totalHeight = offsets[offsets.length - 1] ?? 0;
+  const headerRowIdx = reactExports.useMemo(() => rows.flatMap((r2, i) => r2.kind === "header" ? [i] : []), [rows]);
+  let stickyIdx = -1;
+  for (let lo = 0, hi2 = headerRowIdx.length - 1; lo <= hi2; ) {
+    const mid = lo + hi2 >> 1;
+    if (offsets[headerRowIdx[mid]] <= scrollTop) {
+      stickyIdx = mid;
+      lo = mid + 1;
+    } else hi2 = mid - 1;
+  }
+  const sticky = stickyIdx >= 0 && offsets[headerRowIdx[stickyIdx]] < scrollTop ? (() => {
+    const rowIdx = headerRowIdx[stickyIdx];
+    const next = headerRowIdx[stickyIdx + 1];
+    const push = next != null ? Math.min(0, offsets[next] - scrollTop - HEADER_ROW_HEIGHT) : 0;
+    return { row: rows[rowIdx], rowIdx, push };
+  })() : null;
+  const listColumns = reactExports.useMemo(() => ({
+    group: viewportWidth >= 820,
+    length: viewportWidth >= 820,
+    tags: viewportWidth >= 1020
+  }), [viewportWidth]);
+  const groupsById = reactExports.useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
+  const sortByColumn = (s) => {
+    if (s === sortBy) setSortDir((d) => d === "asc" ? "desc" : "asc");
+    else {
+      setSortBy(s);
+      setSortDir(s === "date" ? "desc" : "asc");
+    }
+  };
   const startIdx = rows.length ? findRowAt(offsets, Math.max(0, scrollTop - OVERSCAN_PX$1)) : 0;
   const endIdx = rows.length ? findRowAt(offsets, scrollTop + viewportHeight + OVERSCAN_PX$1) : -1;
   let minVisibleIndex = Infinity;
@@ -343249,7 +343323,10 @@ function FilesView() {
   const renderEntry = (entry) => {
     const selected = selectedIds.has(entry.id);
     const common = { entry, selected, onSelect, onActivate, onContextMenu: onEntryContextMenu };
-    if (viewMode === "list") return /* @__PURE__ */ jsxRuntimeExports.jsx(ListRow, { ...common }, entry.id);
+    if (viewMode === "list") {
+      const g = entry.group_id != null ? groupsById.get(entry.group_id) : void 0;
+      return /* @__PURE__ */ jsxRuntimeExports.jsx(ListRow, { ...common, columns: listColumns, group: g ? { name: g.name, color: g.color } : null }, entry.id);
+    }
     return /* @__PURE__ */ jsxRuntimeExports.jsx(GridCell, { ...common, size: THUMB_SIZE[viewMode] }, entry.id);
   };
   const renderSlot = (globalIndex) => {
@@ -343258,6 +343335,59 @@ function FilesView() {
     if (entry) return renderEntry(entry);
     return viewMode === "list" ? /* @__PURE__ */ jsxRuntimeExports.jsx(ListSkeleton, {}, `sk-${globalIndex}`) : /* @__PURE__ */ jsxRuntimeExports.jsx(GridSkeleton, { size: THUMB_SIZE[viewMode] }, `sk-${globalIndex}`);
   };
+  const monthHeader = (row, style2, onClick, key) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+    "header",
+    {
+      onClick,
+      title: row.collapsed ? "Expand month" : "Collapse month",
+      style: {
+        height: row.height,
+        boxSizing: "border-box",
+        background: "var(--bg-surface)",
+        padding: "10px 14px 6px",
+        fontSize: 12,
+        fontWeight: 700,
+        color: "var(--text-2)",
+        letterSpacing: 0.4,
+        borderBottom: "1px solid var(--border-light)",
+        cursor: "pointer",
+        userSelect: "none",
+        display: "flex",
+        alignItems: "center",
+        gap: 6,
+        ...style2
+      },
+      children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
+          display: "inline-block",
+          fontSize: 10,
+          color: "var(--text-4)",
+          transform: row.collapsed ? "rotate(-90deg)" : "rotate(0deg)",
+          transition: "transform 0.12s ease"
+        }, children: "▾" }),
+        row.label,
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { color: "var(--text-4)", fontWeight: 400 }, children: row.count })
+      ]
+    },
+    key
+  );
+  const colTitle = (label, s, align = "start") => /* @__PURE__ */ jsxRuntimeExports.jsxs(
+    "span",
+    {
+      onClick: s ? () => sortByColumn(s) : void 0,
+      title: s ? "Sort by " + label.toLowerCase() : void 0,
+      style: {
+        cursor: s ? "pointer" : "default",
+        justifySelf: align,
+        whiteSpace: "nowrap",
+        color: s === sortBy ? "var(--text)" : void 0
+      },
+      children: [
+        label,
+        s === sortBy ? sortDir === "asc" ? " ↑" : " ↓" : ""
+      ]
+    }
+  );
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", background: "var(--bg-surface)" }, children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
       display: "flex",
@@ -343391,70 +343521,78 @@ function FilesView() {
         }
       ) }, entry.id)) })
     ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { ref: scrollRef, onScroll, style: { flex: 1, overflowY: "auto", minHeight: 0, position: "relative" }, children: total === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
-      height: "100%",
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      color: "var(--text-4)",
-      fontSize: 13
-    }, children: filters ? "No matches" : "No entries" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "relative", height: totalHeight }, children: rows.slice(startIdx, endIdx + 1).map((row, i) => {
-      const index = startIdx + i;
-      const top = offsets[index];
-      if (row.kind === "header") {
-        return /* @__PURE__ */ jsxRuntimeExports.jsxs(
-          "header",
-          {
-            onClick: () => toggleBucket(row.bucketStart),
-            title: row.collapsed ? "Expand month" : "Collapse month",
-            style: {
-              position: "absolute",
-              top,
-              left: 0,
-              right: 0,
-              height: row.height,
-              background: "var(--bg-surface)",
-              padding: "10px 14px 6px",
-              fontSize: 12,
-              fontWeight: 700,
-              color: "var(--text-2)",
-              letterSpacing: 0.4,
-              borderBottom: "1px solid var(--border-light)",
-              cursor: "pointer",
-              userSelect: "none",
-              display: "flex",
-              alignItems: "center",
-              gap: 6
-            },
-            children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: {
-                display: "inline-block",
-                fontSize: 10,
-                color: "var(--text-4)",
-                transform: row.collapsed ? "rotate(-90deg)" : "rotate(0deg)",
-                transition: "transform 0.12s ease"
-              }, children: "▾" }),
-              row.label,
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { color: "var(--text-4)", fontWeight: 400 }, children: row.count })
-            ]
-          },
-          `h-${index}`
-        );
+    viewMode === "list" && total > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs(
+      "div",
+      {
+        "data-list-columns": true,
+        style: {
+          display: "grid",
+          gridTemplateColumns: listGridTemplate(listColumns),
+          gap: 12,
+          padding: "6px 14px 6px 17px",
+          flexShrink: 0,
+          borderBottom: "1px solid var(--border-light)",
+          background: "var(--bg-muted)",
+          fontSize: 11,
+          fontWeight: 700,
+          letterSpacing: 0.5,
+          textTransform: "uppercase",
+          color: "var(--text-4)",
+          overflow: "hidden",
+          scrollbarGutter: "stable"
+        },
+        children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", {}),
+          colTitle("Title", "title"),
+          listColumns.group && colTitle("Group"),
+          listColumns.tags && colTitle("Tags", "tag"),
+          colTitle("Type", "type"),
+          listColumns.length && colTitle("Length"),
+          colTitle("Date", "date")
+        ]
       }
-      if (viewMode === "list") {
-        return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "absolute", top, left: 0, right: 0, height: row.height }, children: renderSlot(row.startIndex) }, `r-${index}`);
-      }
-      return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
+    ),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { ref: scrollRef, onScroll, style: { flex: 1, overflowY: "auto", minHeight: 0, position: "relative", scrollbarGutter: "stable" }, children: [
+      sticky && // Zero-height sticky anchor: the header overlays the rows without
+      // taking space in the list, so row offsets stay as computed.
+      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "sticky", top: 0, height: 0, zIndex: 3 }, children: monthHeader(sticky.row, {
         position: "absolute",
-        top,
         left: 0,
         right: 0,
-        height: row.height,
+        top: sticky.push,
+        boxShadow: "0 1px 4px rgba(0,0,0,0.06)"
+      }, () => {
+        toggleBucket(sticky.row.bucketStart);
+        if (scrollRef.current) scrollRef.current.scrollTop = offsets[sticky.rowIdx];
+      }, "sticky") }),
+      total === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
+        height: "100%",
         display: "flex",
-        gap: ROW_GAP,
-        padding: `0 ${H_PADDING$1}px`
-      }, children: Array.from({ length: row.count }, (_, j) => renderSlot(row.startIndex + j)) }, `r-${index}`);
-    }) }) }),
+        alignItems: "center",
+        justifyContent: "center",
+        color: "var(--text-4)",
+        fontSize: 13
+      }, children: filters ? "No matches" : "No entries" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "relative", height: totalHeight }, children: rows.slice(startIdx, endIdx + 1).map((row, i) => {
+        const index = startIdx + i;
+        const top = offsets[index];
+        if (row.kind === "header") {
+          return monthHeader(row, { position: "absolute", top, left: 0, right: 0 }, () => toggleBucket(row.bucketStart), `h-${index}`);
+        }
+        if (viewMode === "list") {
+          return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "absolute", top, left: 0, right: 0, height: row.height }, children: renderSlot(row.startIndex) }, `r-${index}`);
+        }
+        return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: {
+          position: "absolute",
+          top,
+          left: 0,
+          right: 0,
+          height: row.height,
+          display: "flex",
+          gap: ROW_GAP,
+          padding: `0 ${H_PADDING$1}px`
+        }, children: Array.from({ length: row.count }, (_, j) => renderSlot(row.startIndex + j)) }, `r-${index}`);
+      }) })
+    ] }),
     contextMenuUI
   ] });
 }

@@ -28,6 +28,9 @@ export interface Entry {
   longitude: number | null
   gps_scanned: number               // 0 | 1 — file has been checked for GPS EXIF
   created_at: number
+  // Only on Files-tab pages (entries:listAll with limit/offset): the entry's own
+  // tag names, alphabetical and comma-separated, or null when it has none.
+  tag_names?: string | null
 }
 
 // Bulk date-correction of one or more entries.

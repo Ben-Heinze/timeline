@@ -739,9 +739,10 @@ function listAllEntries(opts) {
     params.limit = opts.limit;
     params.offset = opts.offset;
   }
+  const tagNamesSql = paginated ? `, (SELECT group_concat(name, ', ') FROM (SELECT t.name FROM entry_tags x JOIN tags t ON t.id = x.tag_id WHERE x.entry_id = e.id ORDER BY t.name)) AS tag_names` : "";
   if (opts.sortBy === "tag") {
     return getDb().prepare(`
-      SELECT e.*
+      SELECT e.*${tagNamesSql}
       FROM ${fromSql}
       LEFT JOIN entry_tags sort_et ON sort_et.entry_id = e.id
       LEFT JOIN tags sort_t ON sort_t.id = sort_et.tag_id
@@ -757,7 +758,7 @@ function listAllEntries(opts) {
   const col = opts.sortBy === "date" ? "e.timestamp" : opts.sortBy === "title" ? "e.title" : "e.type";
   const order = opts.sortBy === "date" ? `e.timestamp ${dir}, e.id ${dir}` : dir === "ASC" ? `${col} ASC, e.timestamp DESC, e.id ASC` : `${col} DESC, e.timestamp ASC, e.id DESC`;
   return getDb().prepare(`
-    SELECT e.* FROM ${fromSql}
+    SELECT e.*${tagNamesSql} FROM ${fromSql}
     ${whereSql}
     ${groupSql}
     ORDER BY ${order}
