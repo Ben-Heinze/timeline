@@ -34,7 +34,9 @@ export function initSchema(db: Database.Database): void {
       created_at        INTEGER NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS idx_entries_timestamp ON entries(timestamp);
+    -- timestamp first for range scans; group_id and type make it covering for the
+    -- timeline histogram (getHistogram), which reads only those three columns.
+    CREATE INDEX IF NOT EXISTS idx_entries_ts_group_type ON entries(timestamp, group_id, type);
     CREATE INDEX IF NOT EXISTS idx_entries_group_id  ON entries(group_id);
     CREATE INDEX IF NOT EXISTS idx_entries_group_timestamp ON entries(group_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_entries_created_at ON entries(created_at);
@@ -206,6 +208,8 @@ function applyMigrations(db: Database.Database): void {
     const set = db.prepare(`UPDATE entries SET plain_text = ? WHERE id = ?`)
     db.transaction(() => { for (const r of rows) set.run(plainTextFromJson(r.rich_text_json), r.id) })()
   }
+  // Superseded by idx_entries_ts_group_type, which has timestamp as its prefix.
+  db.exec(`DROP INDEX IF EXISTS idx_entries_timestamp`)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)`)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_entries_volume_id ON entries(volume_id)`)
 

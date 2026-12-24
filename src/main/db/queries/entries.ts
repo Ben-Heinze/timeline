@@ -1,6 +1,6 @@
 import { getDb } from '../index'
 import { getGroupSubtreeIds } from './groups'
-import { bucketExprSql } from './bucketing'
+import { bucketExprSql, localBucketRanges, rangeIndex } from './bucketing'
 import { plainTextFromJson } from '../../richText'
 import type { Entry, Bucket, SearchFilters, DuplicateGroup, PageParams, MonthBucket } from '../../../shared/types'
 
@@ -11,6 +11,36 @@ function groupFilterSql(groupId: number): string {
 }
 
 export function getHistogram(from: number, to: number, zoomLevel: string, groupId?: number): Bucket[] {
+  const ranges = localBucketRanges(zoomLevel, from, to)
+  if (ranges) {
+    // Bucket in JS: one indexed range scan, no per-row local-time conversion.
+    const rows = getDb().prepare(`
+      SELECT timestamp, group_id, type FROM entries
+      WHERE timestamp >= :from AND timestamp < :to${groupId != null ? ` AND ${groupFilterSql(groupId)}` : ''}
+      ORDER BY timestamp
+    `).raw().all({ from, to }) as [number, number | null, string][]
+    // Rows arrive in timestamp order (index scan), so the bucket only moves
+    // forward: track it with a cursor instead of searching per row, and key the
+    // per-bucket tallies by group and type.
+    const out: Bucket[] = []
+    let i = -1, end = -Infinity
+    let tally = new Map<string, Bucket>()
+    const flush = () => { for (const b of tally.values()) out.push(b); tally = new Map() }
+    for (const [ts, gid, type] of rows) {
+      if (ts >= end) {
+        flush()
+        i = rangeIndex(ranges, ts)
+        if (i < 0) { end = -Infinity; continue }
+        end = ranges[i][1]
+      }
+      const key = gid == null ? type : type + gid
+      const b = tally.get(key)
+      if (b) b.count++
+      else tally.set(key, { bucket_start: ranges[i][0], group_id: gid, type: type as Bucket['type'], count: 1 })
+    }
+    flush()
+    return out
+  }
   const bucketExpr = bucketExprSql(zoomLevel)
 
   const sql = `
@@ -147,6 +177,23 @@ export function countAllEntries(opts: ListScope): number {
 export function getMonthBuckets(opts: ListScope & { sortDir: 'asc' | 'desc' }): MonthBucket[] {
   const dir = opts.sortDir === 'asc' ? 'ASC' : 'DESC'
   const { fromSql, whereSql, params } = buildListScopeSql(opts)
+  const extent = getDataExtent()
+  if (!extent) return []
+  const ranges = localBucketRanges('month', extent.min, extent.max + 1)
+  if (ranges) {
+    // Bucket in JS (see getHistogram): the filters pick the rows, the ranges the months.
+    const stamps = getDb().prepare(`
+      SELECT DISTINCT e.id, e.timestamp FROM ${fromSql} ${whereSql}
+    `).raw().all(params) as [number, number][]
+    const counts = new Array<number>(ranges.length).fill(0)
+    for (const [, ts] of stamps) {
+      const i = rangeIndex(ranges, ts)
+      if (i >= 0) counts[i]++
+    }
+    const out: MonthBucket[] = []
+    counts.forEach((count, i) => { if (count > 0) out.push({ bucketStart: ranges[i][0], count }) })
+    return opts.sortDir === 'asc' ? out : out.reverse()
+  }
   const bucketExpr = bucketExprSql('month', 'e.timestamp')
   const rows = getDb().prepare(`
     SELECT ${bucketExpr} AS bucket_start, COUNT(DISTINCT e.id) AS count

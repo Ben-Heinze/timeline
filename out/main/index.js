@@ -211,7 +211,9 @@ function initSchema(db2) {
       created_at        INTEGER NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS idx_entries_timestamp ON entries(timestamp);
+    -- timestamp first for range scans; group_id and type make it covering for the
+    -- timeline histogram (getHistogram), which reads only those three columns.
+    CREATE INDEX IF NOT EXISTS idx_entries_ts_group_type ON entries(timestamp, group_id, type);
     CREATE INDEX IF NOT EXISTS idx_entries_group_id  ON entries(group_id);
     CREATE INDEX IF NOT EXISTS idx_entries_group_timestamp ON entries(group_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_entries_created_at ON entries(created_at);
@@ -381,6 +383,7 @@ function applyMigrations(db2) {
       for (const r of rows) set.run(plainTextFromJson(r.rich_text_json), r.id);
     })();
   }
+  db2.exec(`DROP INDEX IF EXISTS idx_entries_timestamp`);
   db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)`);
   db2.exec(`CREATE INDEX IF NOT EXISTS idx_entries_volume_id ON entries(volume_id)`);
   const groupCols = new Set(
@@ -583,10 +586,67 @@ function bucketExprSql(zoomLevel, column = "timestamp") {
   }
   return `CAST(strftime('%s', date(datetime(${column}/1000, 'unixepoch', 'localtime')), 'utc') AS INTEGER) * 1000`;
 }
+const MAX_RANGE_BUCKETS = 2e4;
+function localBucketRanges(zoomLevel, from, to) {
+  if (!(to > from)) return [];
+  const d = new Date(from);
+  const first = zoomLevel === "year" ? new Date(d.getFullYear(), 0, 1) : zoomLevel === "month" ? new Date(d.getFullYear(), d.getMonth(), 1) : new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const next = (x) => zoomLevel === "year" ? new Date(x.getFullYear() + 1, 0, 1) : zoomLevel === "month" ? new Date(x.getFullYear(), x.getMonth() + 1, 1) : new Date(x.getFullYear(), x.getMonth(), x.getDate() + 1);
+  const out = [];
+  for (let cur = first; cur.getTime() < to; ) {
+    const n = next(cur);
+    out.push([cur.getTime(), n.getTime()]);
+    if (out.length > MAX_RANGE_BUCKETS) return null;
+    cur = n;
+  }
+  return out;
+}
+function rangeIndex(ranges, ts) {
+  let lo = 0, hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = lo + hi >> 1;
+    if (ts < ranges[mid][0]) hi = mid - 1;
+    else if (ts >= ranges[mid][1]) lo = mid + 1;
+    else return mid;
+  }
+  return -1;
+}
 function groupFilterSql(groupId) {
   return `group_id IN (${getGroupSubtreeIds(groupId).join(", ")})`;
 }
 function getHistogram(from, to, zoomLevel, groupId) {
+  const ranges = localBucketRanges(zoomLevel, from, to);
+  if (ranges) {
+    const rows = getDb().prepare(`
+      SELECT timestamp, group_id, type FROM entries
+      WHERE timestamp >= :from AND timestamp < :to${groupId != null ? ` AND ${groupFilterSql(groupId)}` : ""}
+      ORDER BY timestamp
+    `).raw().all({ from, to });
+    const out = [];
+    let i = -1, end = -Infinity;
+    let tally = /* @__PURE__ */ new Map();
+    const flush = () => {
+      for (const b of tally.values()) out.push(b);
+      tally = /* @__PURE__ */ new Map();
+    };
+    for (const [ts, gid, type] of rows) {
+      if (ts >= end) {
+        flush();
+        i = rangeIndex(ranges, ts);
+        if (i < 0) {
+          end = -Infinity;
+          continue;
+        }
+        end = ranges[i][1];
+      }
+      const key = gid == null ? type : type + gid;
+      const b = tally.get(key);
+      if (b) b.count++;
+      else tally.set(key, { bucket_start: ranges[i][0], group_id: gid, type, count: 1 });
+    }
+    flush();
+    return out;
+  }
   const bucketExpr = bucketExprSql(zoomLevel);
   const sql = `
     SELECT
@@ -694,6 +754,24 @@ function countAllEntries(opts) {
 function getMonthBuckets(opts) {
   const dir = opts.sortDir === "asc" ? "ASC" : "DESC";
   const { fromSql, whereSql, params } = buildListScopeSql(opts);
+  const extent = getDataExtent();
+  if (!extent) return [];
+  const ranges = localBucketRanges("month", extent.min, extent.max + 1);
+  if (ranges) {
+    const stamps = getDb().prepare(`
+      SELECT DISTINCT e.id, e.timestamp FROM ${fromSql} ${whereSql}
+    `).raw().all(params);
+    const counts = new Array(ranges.length).fill(0);
+    for (const [, ts] of stamps) {
+      const i = rangeIndex(ranges, ts);
+      if (i >= 0) counts[i]++;
+    }
+    const out = [];
+    counts.forEach((count, i) => {
+      if (count > 0) out.push({ bucketStart: ranges[i][0], count });
+    });
+    return opts.sortDir === "asc" ? out : out.reverse();
+  }
   const bucketExpr = bucketExprSql("month", "e.timestamp");
   const rows = getDb().prepare(`
     SELECT ${bucketExpr} AS bucket_start, COUNT(DISTINCT e.id) AS count
