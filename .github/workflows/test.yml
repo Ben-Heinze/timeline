@@ -1,0 +1,73 @@
+name: Tests
+
+# Functional e2e specs on every push and pull request; the performance specs
+# (benchmark, timeline/files/spotify perf, kiosk audit) nightly and on demand,
+# since they take longer and their timings are noisier on shared runners.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      perf:
+        description: Also run the performance specs
+        type: boolean
+        default: false
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PERF_SPECS: >-
+    e2e/benchmark.spec.ts e2e/timeline-perf.spec.ts e2e/files-perf.spec.ts
+    e2e/spotify-perf.spec.ts e2e/kiosk-audit.spec.ts
+
+jobs:
+  e2e:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-app
+      - name: Type-check
+        run: |
+          npx tsc --noEmit -p tsconfig.node.json
+          # d3-time ships no types (a known gap, see TimelineCanvas.tsx); everything else must pass.
+          npx tsc --noEmit -p tsconfig.web.json | grep -v "d3-time" | tee /tmp/tsc-web.txt
+          ! grep -q "error TS" /tmp/tsc-web.txt
+      - name: Functional specs
+        run: |
+          specs=$(ls e2e/*.spec.ts | grep -v -x -F -f <(printf '%s\n' $PERF_SPECS))
+          xvfb-run -a --server-args="-screen 0 1600x1000x24" npx playwright test $specs
+      - name: Touch specs in touch mode
+        run: TOUCH_MODE=1 xvfb-run -a --server-args="-screen 0 1600x1000x24" npx playwright test e2e/touch.spec.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-results
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 14
+
+  perf:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.perf)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-app
+      - name: Performance specs
+        run: xvfb-run -a --server-args="-screen 0 1600x1000x24" npx playwright test $PERF_SPECS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-metrics
+          path: |
+            test-results/metrics/
+            playwright-report/
+          retention-days: 60

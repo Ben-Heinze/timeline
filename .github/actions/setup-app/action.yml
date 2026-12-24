@@ -1,0 +1,20 @@
+name: Set up and build the app for tests
+description: Node 22, dependencies, better-sqlite3 rebuilt for Electron, and the electron-vite build.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+    - name: Install dependencies
+      shell: bash
+      run: npm ci
+    - name: Rebuild native modules for Electron
+      shell: bash
+      # better-sqlite3 must match Electron's ABI. sharp uses Node-API, so its
+      # prebuilt binary works as installed (no source build as on NixOS).
+      run: npx electron-rebuild -f -w better-sqlite3 --electron-version "$(node -p "require('electron/package.json').version")"
+    - name: Build
+      shell: bash
+      run: npm run build
