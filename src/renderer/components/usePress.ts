@@ -83,7 +83,7 @@ const AFTERMATH_EVENTS = ['mousedown', 'mouseup', 'click', 'dblclick'] as const
 // Window-level capture runs before React's root listener, so stopping the
 // events here keeps them from any component. Lifted on the next press, or
 // shortly after this finger comes up (the compat events follow at once).
-function swallowTapAftermath() {
+export function swallowTapAftermath() {
   const block = (e: Event) => { e.preventDefault(); e.stopPropagation() }
   let liftTimer = 0
   const done = () => {

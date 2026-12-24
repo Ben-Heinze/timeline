@@ -8897,6 +8897,89 @@ function EventsPanel() {
     /* @__PURE__ */ jsxRuntimeExports.jsx("div", { ref: listRef, style: { flex: 1, overflowY: "auto" }, children: visibleEvents.length === 0 ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { padding: "18px 14px", fontSize: 12, color: "var(--text-4)", lineHeight: 1.6 }, children: events.length === 0 ? "No events yet. Add periods of your life — homes, jobs, school years — and they appear here and on the timeline." : `No events ${scopeLabel}.` }) : visibleEvents.map((e) => /* @__PURE__ */ jsxRuntimeExports.jsx("div", { "data-event-id": e.id, children: /* @__PURE__ */ jsxRuntimeExports.jsx(EventRow, { event: e, expanded: expandedIds.has(e.id), onToggle: () => toggle(e.id) }) }, e.id)) })
   ] });
 }
+const LONG_PRESS_MS = 500;
+const MOVE_SLOP_PX = 10;
+function usePress(onLongPress) {
+  const cb2 = reactExports.useRef(onLongPress);
+  cb2.current = onLongPress;
+  const st = reactExports.useRef({ type: "mouse", timer: 0, x: 0, y: 0, fired: false });
+  const clear = () => {
+    if (st.current.timer) {
+      window.clearTimeout(st.current.timer);
+      st.current.timer = 0;
+    }
+  };
+  const fire = (x2, y2) => {
+    clear();
+    st.current.fired = true;
+    swallowTapAftermath();
+    cb2.current?.({ clientX: x2, clientY: y2, preventDefault() {
+    }, stopPropagation() {
+    } });
+  };
+  reactExports.useEffect(() => clear, []);
+  const handlers2 = reactExports.useMemo(() => ({
+    onPointerDown(e) {
+      const s = st.current;
+      clear();
+      s.type = e.pointerType;
+      s.fired = false;
+      s.x = e.clientX;
+      s.y = e.clientY;
+      if (e.pointerType !== "mouse" && cb2.current) {
+        s.timer = window.setTimeout(() => fire(s.x, s.y), LONG_PRESS_MS);
+      }
+    },
+    onPointerMove(e) {
+      const s = st.current;
+      if (s.timer && Math.hypot(e.clientX - s.x, e.clientY - s.y) > MOVE_SLOP_PX) clear();
+    },
+    // pointercancel also covers the browser taking over the touch to scroll
+    onPointerUp: clear,
+    onPointerCancel: clear,
+    onContextMenuCapture(e) {
+      if (st.current.type === "mouse") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!st.current.fired && cb2.current) fire(e.clientX, e.clientY);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
+  const isTouch = reactExports.useCallback(() => st.current.type !== "mouse", []);
+  return { handlers: handlers2, isTouch };
+}
+const AFTERMATH_EVENTS = ["mousedown", "mouseup", "click", "dblclick"];
+function swallowTapAftermath() {
+  const block = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  let liftTimer = 0;
+  const done = () => {
+    window.clearTimeout(liftTimer);
+    for (const t2 of AFTERMATH_EVENTS) window.removeEventListener(t2, block, true);
+    window.removeEventListener("pointerdown", done, true);
+    window.removeEventListener("pointerup", onLift, true);
+    window.removeEventListener("pointercancel", onLift, true);
+  };
+  const onLift = () => {
+    liftTimer = window.setTimeout(done, 400);
+  };
+  for (const t2 of AFTERMATH_EVENTS) window.addEventListener(t2, block, true);
+  window.addEventListener("pointerdown", done, true);
+  window.addEventListener("pointerup", onLift, true);
+  window.addEventListener("pointercancel", onLift, true);
+}
+function mouseHover(onEnter, onLeave) {
+  return {
+    onPointerEnter: (e) => {
+      if (e.pointerType === "mouse") onEnter();
+    },
+    onPointerLeave: (e) => {
+      if (e.pointerType === "mouse") onLeave();
+    }
+  };
+}
 const MS_DAY$2 = 864e5;
 const MONTH_NAMES = [
   "January",
@@ -8930,7 +9013,7 @@ function textColor(count, effectiveMax, scale) {
   if (count === 0) return "var(--text-4)";
   return computeF(count, effectiveMax, scale) > 0.6 ? "var(--accent-fg)" : "var(--text-2)";
 }
-function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onMonthClick, cellSize = 22, touch = false }) {
+function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateRangeGroups, events, onDayClick, onDayMouseDown, onDayMouseEnter, onDayPointerDown, onMonthClick, cellSize = 22, touch = false }) {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const startDOW = new Date(year, month, 1).getDay();
   const cells = [];
@@ -8983,6 +9066,8 @@ function MonthGrid({ year, month, countMap, effectiveMax, scale, selRange, dateR
           {
             onClick: () => onDayClick(dayTs),
             onMouseDown: (e) => onDayMouseDown(dayTs, e),
+            onPointerDown: (e) => onDayPointerDown?.(dayTs, e),
+            "data-day-ts": dayTs,
             onMouseEnter: () => onDayMouseEnter(dayTs),
             title: rangeForDay ? `${key}: ${count} entr${count === 1 ? "y" : "ies"} · ${rangeForDay.title}` : count > 0 ? `${key}: ${count} entr${count === 1 ? "y" : "ies"}` : key,
             style: {
@@ -9059,25 +9144,85 @@ function CalendarHeatmap() {
       setTotal(total);
     });
   }, [year, selectedGroupId, refreshKey]);
-  reactExports.useEffect(() => {
-    const handleMouseUp = () => {
-      if (!isSelectingRef.current || selStartRef.current === null) return;
-      isSelectingRef.current = false;
-      const start = selStartRef.current;
-      const end = selEndRef.current ?? start;
-      const from2 = Math.min(start, end);
-      const to = Math.max(start, end);
-      if (to > from2) {
-        didSelectRef.current = true;
-        openEventModal(null, [from2, to + MS_DAY$2]);
-      }
-      selStartRef.current = null;
-      selEndRef.current = null;
-      setSelRange(null);
-    };
-    window.addEventListener("mouseup", handleMouseUp);
-    return () => window.removeEventListener("mouseup", handleMouseUp);
+  const finishSelection = reactExports.useCallback(() => {
+    if (!isSelectingRef.current || selStartRef.current === null) return;
+    isSelectingRef.current = false;
+    const start = selStartRef.current;
+    const end = selEndRef.current ?? start;
+    const from2 = Math.min(start, end);
+    const to = Math.max(start, end);
+    if (to > from2) {
+      didSelectRef.current = true;
+      openEventModal(null, [from2, to + MS_DAY$2]);
+    }
+    selStartRef.current = null;
+    selEndRef.current = null;
+    setSelRange(null);
   }, [openEventModal]);
+  reactExports.useEffect(() => {
+    window.addEventListener("mouseup", finishSelection);
+    return () => window.removeEventListener("mouseup", finishSelection);
+  }, [finishSelection]);
+  const handleDayPointerDown = reactExports.useCallback((ts, e) => {
+    if (e.pointerType !== "touch") return;
+    const x0 = e.clientX, y0 = e.clientY;
+    let started = false;
+    const stopWaiting = () => {
+      clearTimeout(timer);
+      window.removeEventListener("pointermove", onEarlyMove);
+      window.removeEventListener("pointerup", onEarlyEnd);
+      window.removeEventListener("pointercancel", onEarlyEnd);
+    };
+    const onEarlyEnd = () => {
+      if (!started) stopWaiting();
+    };
+    const cleanup = () => {
+      stopWaiting();
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchEnd);
+    };
+    const onEarlyMove = (ev) => {
+      if (!started && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 10) stopWaiting();
+    };
+    const onTouchMove = (ev) => {
+      ev.preventDefault();
+      const touchPt = ev.touches[0];
+      const el2 = touchPt && document.elementFromPoint(touchPt.clientX, touchPt.clientY)?.closest("[data-day-ts]");
+      if (el2) handleDayMouseEnter(Number(el2.dataset.dayTs));
+    };
+    const onTouchEnd = () => {
+      cleanup();
+      swallowTapAftermath();
+      if (selEndRef.current === selStartRef.current) {
+        if (selStartRef.current !== null) {
+          didSelectRef.current = true;
+          openEventModal(null, [selStartRef.current, selStartRef.current + MS_DAY$2]);
+        }
+        isSelectingRef.current = false;
+        selStartRef.current = null;
+        selEndRef.current = null;
+        setSelRange(null);
+        return;
+      }
+      finishSelection();
+    };
+    const timer = setTimeout(() => {
+      started = true;
+      stopWaiting();
+      selStartRef.current = ts;
+      selEndRef.current = ts;
+      isSelectingRef.current = true;
+      didSelectRef.current = false;
+      setSelRange([ts, ts]);
+      window.addEventListener("touchmove", onTouchMove, { passive: false });
+      window.addEventListener("touchend", onTouchEnd);
+      window.addEventListener("touchcancel", onTouchEnd);
+    }, 450);
+    window.addEventListener("pointermove", onEarlyMove);
+    window.addEventListener("pointerup", onEarlyEnd);
+    window.addEventListener("pointercancel", onEarlyEnd);
+  }, [finishSelection, openEventModal]);
   const handleDayMouseDown = reactExports.useCallback((ts, e) => {
     e.preventDefault();
     selStartRef.current = ts;
@@ -9161,6 +9306,7 @@ function CalendarHeatmap() {
             onDayClick: handleDayClick,
             onDayMouseDown: handleDayMouseDown,
             onDayMouseEnter: handleDayMouseEnter,
+            onDayPointerDown: handleDayPointerDown,
             cellSize: 100
           }
         ) }) })
@@ -9188,7 +9334,7 @@ function CalendarHeatmap() {
         }
       ),
       /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 12, color: "var(--text-3)" }, children: totalYear > 0 ? `${totalYear} entr${totalYear === 1 ? "y" : "ies"} this year` : "No entries this year" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 12, color: "var(--text-4)" }, children: "· drag across days to create an event" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { fontSize: 12, color: "var(--text-4)" }, children: touch ? "· hold a day, then drag across days to create an event" : "· drag across days to create an event" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { flex: 1 } }),
       (yearEvents.length > 0 || dateRangeGroups.length > 0) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }, children: [
         yearEvents.map((ev) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { display: "flex", alignItems: "center", gap: 4 }, children: [
@@ -9228,6 +9374,7 @@ function CalendarHeatmap() {
         onDayClick: handleDayClick,
         onDayMouseDown: handleDayMouseDown,
         onDayMouseEnter: handleDayMouseEnter,
+        onDayPointerDown: handleDayPointerDown,
         onMonthClick: () => setZoomedMonth(m2)
       },
       m2
@@ -341736,89 +341883,6 @@ const primaryBtn = {
   borderRadius: 6,
   cursor: "pointer"
 };
-const LONG_PRESS_MS = 500;
-const MOVE_SLOP_PX = 10;
-function usePress(onLongPress) {
-  const cb2 = reactExports.useRef(onLongPress);
-  cb2.current = onLongPress;
-  const st = reactExports.useRef({ type: "mouse", timer: 0, x: 0, y: 0, fired: false });
-  const clear = () => {
-    if (st.current.timer) {
-      window.clearTimeout(st.current.timer);
-      st.current.timer = 0;
-    }
-  };
-  const fire = (x2, y2) => {
-    clear();
-    st.current.fired = true;
-    swallowTapAftermath();
-    cb2.current?.({ clientX: x2, clientY: y2, preventDefault() {
-    }, stopPropagation() {
-    } });
-  };
-  reactExports.useEffect(() => clear, []);
-  const handlers2 = reactExports.useMemo(() => ({
-    onPointerDown(e) {
-      const s = st.current;
-      clear();
-      s.type = e.pointerType;
-      s.fired = false;
-      s.x = e.clientX;
-      s.y = e.clientY;
-      if (e.pointerType !== "mouse" && cb2.current) {
-        s.timer = window.setTimeout(() => fire(s.x, s.y), LONG_PRESS_MS);
-      }
-    },
-    onPointerMove(e) {
-      const s = st.current;
-      if (s.timer && Math.hypot(e.clientX - s.x, e.clientY - s.y) > MOVE_SLOP_PX) clear();
-    },
-    // pointercancel also covers the browser taking over the touch to scroll
-    onPointerUp: clear,
-    onPointerCancel: clear,
-    onContextMenuCapture(e) {
-      if (st.current.type === "mouse") return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (!st.current.fired && cb2.current) fire(e.clientX, e.clientY);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), []);
-  const isTouch = reactExports.useCallback(() => st.current.type !== "mouse", []);
-  return { handlers: handlers2, isTouch };
-}
-const AFTERMATH_EVENTS = ["mousedown", "mouseup", "click", "dblclick"];
-function swallowTapAftermath() {
-  const block = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-  };
-  let liftTimer = 0;
-  const done = () => {
-    window.clearTimeout(liftTimer);
-    for (const t2 of AFTERMATH_EVENTS) window.removeEventListener(t2, block, true);
-    window.removeEventListener("pointerdown", done, true);
-    window.removeEventListener("pointerup", onLift, true);
-    window.removeEventListener("pointercancel", onLift, true);
-  };
-  const onLift = () => {
-    liftTimer = window.setTimeout(done, 400);
-  };
-  for (const t2 of AFTERMATH_EVENTS) window.addEventListener(t2, block, true);
-  window.addEventListener("pointerdown", done, true);
-  window.addEventListener("pointerup", onLift, true);
-  window.addEventListener("pointercancel", onLift, true);
-}
-function mouseHover(onEnter, onLeave) {
-  return {
-    onPointerEnter: (e) => {
-      if (e.pointerType === "mouse") onEnter();
-    },
-    onPointerLeave: (e) => {
-      if (e.pointerType === "mouse") onLeave();
-    }
-  };
-}
 function useEntryContextMenu(entries) {
   const {
     selectedIds,

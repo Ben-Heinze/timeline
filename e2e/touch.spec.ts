@@ -257,3 +257,33 @@ test.describe('Files tab search filter', () => {
     expect(await h.win.locator('input[placeholder="Search…"]').inputValue()).toBe('')
   })
 })
+
+test.describe('calendar by touch', () => {
+  // Day cells carry data-day-ts (local midnight); pick two days in the same row.
+  async function dayCenter(y: number, m: number, d: number): Promise<[number, number]> {
+    const ts = new Date(y, m, d).getTime()
+    const loc = h.win.locator(`[data-day-ts="${ts}"]`).first()
+    return centerOf(loc)
+  }
+  const eventDialogOpen = () => h.win.getByPlaceholder(/Title \(required\)/).isVisible()
+
+  test('hold a day, then drag across days, opens the event dialog for that range', async () => {
+    await gotoTab(h.win, 'Calendar')
+    const year = new Date().getFullYear()
+    const a = await dayCenter(year, 2, 9), b = await dayCenter(year, 2, 12)   // same week row in March
+    await t.holdDrag(a[0], a[1], b[0], b[1])
+    expect(await eventDialogOpen()).toBe(true)
+    const dates = await h.win.locator('input[type="date"]').evaluateAll(els => els.map(e => (e as HTMLInputElement).value))
+    expect(dates.slice(0, 2)).toEqual([`${year}-03-09`, `${year}-03-12`])
+    await esc()
+    if (await eventDialogOpen()) await h.win.getByRole('button', { name: 'Cancel' }).click()
+  })
+
+  test('a quick swipe over days scrolls instead of selecting', async () => {
+    await gotoTab(h.win, 'Calendar')
+    const year = new Date().getFullYear()
+    const a = await dayCenter(year, 2, 9)
+    await t.swipe(a[0], a[1], a[0], a[1] - 200)
+    expect(await eventDialogOpen()).toBe(false)
+  })
+})

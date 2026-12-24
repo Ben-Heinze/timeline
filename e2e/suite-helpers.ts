@@ -211,6 +211,13 @@ export class Touch {
     for (let i = 1; i <= steps; i++) await this.send('touchMove', [[x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps]])
     await this.send('touchEnd', []); await this.win.waitForTimeout(300)
   }
+  /** Press and hold, then drag (for hold-to-start gestures). */
+  async holdDrag(x0: number, y0: number, x1: number, y1: number, holdMs = 650, steps = 8) {
+    await this.send('touchStart', [[x0, y0]])
+    await this.win.waitForTimeout(holdMs)
+    for (let i = 1; i <= steps; i++) await this.send('touchMove', [[x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps]])
+    await this.send('touchEnd', []); await this.win.waitForTimeout(300)
+  }
   async pinch(cx: number, cy: number, d0: number, d1: number, steps = 8) {
     await this.send('touchStart', [[cx - d0 / 2, cy], [cx + d0 / 2, cy]])
     for (let i = 1; i <= steps; i++) { const d = d0 + (d1 - d0) * i / steps; await this.send('touchMove', [[cx - d / 2, cy], [cx + d / 2, cy]]) }
