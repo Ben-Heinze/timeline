@@ -831,6 +831,19 @@ function likeContains(text) {
   return `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 }
 const SEARCHABLE_PATH_SQL = `(CASE WHEN e.file_path LIKE 'files/%' THEN substr(e.file_path, 7) ELSE e.file_path END)`;
+function groupsTaggedWithin(tagIds) {
+  const ids = tagIds.map(Number).filter(Number.isInteger);
+  if (!ids.length) return [];
+  const rows = getDb().prepare(`
+    WITH RECURSIVE t(id) AS (
+      SELECT group_id FROM group_tags WHERE tag_id IN (${ids.map(() => "?").join(", ")})
+      UNION
+      SELECT g.id FROM groups g JOIN t ON g.parent_id = t.id
+    )
+    SELECT id FROM t
+  `).raw().all(...ids);
+  return rows.map((r) => r[0]);
+}
 function buildSearchFilterSql(filters) {
   const where = [];
   const params = {};
@@ -867,9 +880,9 @@ function buildSearchFilterSql(filters) {
     });
     tagJoin = `
       LEFT JOIN entry_tags et ON et.entry_id = e.id AND et.tag_id IN (${keys.join(", ")})
-      LEFT JOIN group_tags gt ON gt.group_id = e.group_id AND gt.tag_id IN (${keys.join(", ")})
     `;
-    where.push("(et.tag_id IS NOT NULL OR gt.tag_id IS NOT NULL)");
+    const groupIds = groupsTaggedWithin(filters.tagIds);
+    where.push(groupIds.length ? `(et.tag_id IS NOT NULL OR e.group_id IN (${groupIds.join(", ")}))` : "et.tag_id IS NOT NULL");
   }
   return { whereSql: where.length ? `WHERE ${where.join(" AND ")}` : "", tagJoin, params };
 }

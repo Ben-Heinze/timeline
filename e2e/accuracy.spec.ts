@@ -111,7 +111,15 @@ function subtreeIds(groupId: number): Set<number> {
 }
 const groupById = () => new Map([...S.groups.values()].map(g => [g.id, g]))
 
-/** What a user would expect to match: visible text, the group's name, own or group tags. */
+/** Tags on a group and on every group above it. */
+function inheritedGroupTags(groupId: number | null | undefined, gById: Map<number, { parentId: number | null; tags: string[] }>): string[] {
+  const out: string[] = []
+  for (let g = groupId != null ? gById.get(groupId) : undefined; g; g = g.parentId != null ? gById.get(g.parentId) : undefined) out.push(...g.tags)
+  return out
+}
+
+/** What a user would expect to match: visible text, the group's name, own tags or tags
+ *  on its group or any group above it (like a group scope, a tag covers the subtree). */
 function truth(f: Filters, groupScope?: number) {
   const gById = groupById()
   const scope = groupScope != null ? subtreeIds(groupScope) : null
@@ -129,7 +137,7 @@ function truth(f: Filters, groupScope?: number) {
     }
     if (tagNames && tagNames.size) {
       const own = (e.tags ?? []).some(t => tagNames.has(t))
-      const viaGroup = (g?.tags ?? []).some(t => tagNames.has(t))
+      const viaGroup = inheritedGroupTags(e.groupId, gById).some(t => tagNames.has(t))
       if (!own && !viaGroup) return false
     }
     return true
@@ -317,18 +325,13 @@ test('text search does not match journal JSON structure', async () => {
   await api('entries.delete', [id])
 })
 
-test('tag filter: does a parent group\'s tag reach entries in its subgroups?', async () => {
+test('tag filter: a parent group\'s tag reaches entries in its subgroups', async () => {
   // "Trips" is tagged travel; "Japan 2023" is its child with no tags of its own.
   const travel = S.tagIds.get('travel')!
   const jp = S.groups.get('trips-jp')!.id
   const inJp = S.entries.filter(e => e.groupId === jp && !(e.tags ?? []).includes('travel'))
-  if (!inJp.length) test.skip(true, 'corpus has no untagged Japan entries')
+  expect(inJp.length, 'corpus has untagged Japan entries').toBeGreaterThan(0)
   const rows = await api<{ id: number }[]>('entries.listAll', { filters: { tagIds: [travel] }, sortBy: 'date', sortDir: 'desc' })
   const reached = inJp.filter(e => rows.some(r => r.id === e.id)).length
-  // Informational: record the behaviour either way, don't fail the suite on a design question.
-  recordFinding('accuracy', {
-    id: 'tag-inheritance', severity: 'info',
-    title: reached ? 'Group tags are inherited by subgroups in tag filters' : 'Group tags are NOT inherited by subgroups in tag filters',
-    detail: `Filtering by "travel" (tag on group "Trips") ${reached ? 'includes' : 'excludes'} entries in its subgroup "Japan 2023" (${reached}/${inJp.length}). Group scope, by contrast, does include subgroups — decide whether tags should behave the same.`,
-  })
+  expect(reached, 'subgroup entries included by the parent group\'s tag').toBe(inJp.length)
 })
