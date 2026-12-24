@@ -7511,11 +7511,13 @@ function Scrollbar({ dataExtent, visibleRange, onPan }) {
     const onUp = () => {
       dragRef.current = null;
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
   }, [dFrom, dTo, dataRange, vRange, onPan]);
   return /* @__PURE__ */ jsxRuntimeExports.jsx(
@@ -7534,7 +7536,7 @@ function Scrollbar({ dataExtent, visibleRange, onPan }) {
       children: /* @__PURE__ */ jsxRuntimeExports.jsx(
         "div",
         {
-          onMouseDown: (e) => {
+          onPointerDown: (e) => {
             dragRef.current = { startX: e.clientX, startFrom: vFrom };
             e.stopPropagation();
             e.preventDefault();
@@ -7549,7 +7551,8 @@ function Scrollbar({ dataExtent, visibleRange, onPan }) {
             background: "var(--scrollbar-thumb)",
             borderRadius: 4,
             cursor: "grab",
-            minWidth: 24
+            minWidth: 24,
+            touchAction: "none"
           }
         }
       )
@@ -7976,24 +7979,23 @@ function TimelineCanvas() {
     ctx.lineTo(YAXIS_W - 0.5, chartH);
     ctx.stroke();
   }, [visibleRange, bucketSegments, groups, selectedPeriod, size, zoomLevel, dateRangeSelection, dataExtent, themeVars, curveMode, curveTension, barScaleMode, eventLanes, eventBandH, spotifyPanelOpen, listeningBuckets]);
+  const stepPeriod = reactExports.useCallback((dir) => {
+    if (zoomRef.current === "month") {
+      const [from2, to] = rangeRef.current;
+      const newYear = new Date((from2 + to) / 2).getFullYear() + dir;
+      setSelectedYear(newYear);
+      setVisibleRange([new Date(newYear, 0, 1).getTime(), new Date(newYear + 1, 0, 1).getTime()]);
+    } else if (zoomRef.current === "day") {
+      const [from2] = rangeRef.current;
+      const newMonthStart = addMonths(monthStartMs(from2), dir);
+      setSelectedMonthStart(newMonthStart);
+      setVisibleRange([newMonthStart, addMonths(newMonthStart, 1)]);
+    }
+  }, [setVisibleRange, setSelectedYear, setSelectedMonthStart]);
   const handleWheel = reactExports.useCallback((e) => {
     e.preventDefault();
-    if (zoomRef.current === "month") {
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        const [from22, to2] = rangeRef.current;
-        const newYear = new Date((from22 + to2) / 2).getFullYear() + (e.deltaY > 0 ? 1 : -1);
-        setSelectedYear(newYear);
-        setVisibleRange([new Date(newYear, 0, 1).getTime(), new Date(newYear + 1, 0, 1).getTime()]);
-      }
-      return;
-    }
-    if (zoomRef.current === "day") {
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        const [from22] = rangeRef.current;
-        const newMonthStart = addMonths(monthStartMs(from22), e.deltaY > 0 ? 1 : -1);
-        setSelectedMonthStart(newMonthStart);
-        setVisibleRange([newMonthStart, addMonths(newMonthStart, 1)]);
-      }
+    if (zoomRef.current === "month" || zoomRef.current === "day") {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) stepPeriod(e.deltaY > 0 ? 1 : -1);
       return;
     }
     const [from2, to] = rangeRef.current;
@@ -8015,7 +8017,7 @@ function TimelineCanvas() {
       }
     }
     setVisibleRange([newFrom, newTo]);
-  }, [setVisibleRange, setSelectedYear, setSelectedMonthStart]);
+  }, [setVisibleRange, stepPeriod]);
   reactExports.useEffect(() => {
     const canvas2 = canvasRef.current;
     if (!canvas2) return;
@@ -8033,8 +8035,12 @@ function TimelineCanvas() {
       selAnchorRef.current = null;
       setDateRangeSelection(null);
     };
-    window.addEventListener("mouseup", onUp);
-    return () => window.removeEventListener("mouseup", onUp);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
   }, [rangeSelectMode, setPendingDateRange, setDateRangeSelection]);
   reactExports.useEffect(() => {
     const onKey = (e) => {
@@ -8062,55 +8068,32 @@ function TimelineCanvas() {
   }, [setVisibleRange, setSelectedPeriod]);
   const drag = reactExports.useRef(null);
   const [grabbing, setGrabbing] = reactExports.useState(false);
+  const pointers = reactExports.useRef(/* @__PURE__ */ new Map());
+  const pinch = reactExports.useRef(null);
+  const gestureConsumed = reactExports.useRef(false);
+  const levelChangeRef = reactExports.useRef(() => {
+  });
   const [hover, setHover] = reactExports.useState(null);
-  const onMouseDown = reactExports.useCallback((e) => {
-    if (rangeSelectMode) {
-      const canvas2 = canvasRef.current;
-      if (!canvas2) return;
-      const rect = canvas2.getBoundingClientRect();
-      const cx = e.clientX - rect.left;
-      const [from2, to] = rangeRef.current;
-      const ts = from2 + cx / rect.width * (to - from2);
-      selAnchorRef.current = ts;
-      setDateRangeSelection([ts, ts]);
-    } else {
-      const [from2, to] = rangeRef.current;
-      drag.current = { startX: e.clientX, fromMs: from2, toMs: to, moved: false };
-    }
-  }, [rangeSelectMode, setDateRangeSelection]);
-  const onMouseMove = reactExports.useCallback((e) => {
-    if (rangeSelectMode) {
-      setHover(null);
-      if (selAnchorRef.current === null) return;
-      const canvas22 = canvasRef.current;
-      if (!canvas22) return;
-      const rect2 = canvas22.getBoundingClientRect();
-      const cx2 = e.clientX - rect2.left;
-      const [from2, to] = rangeRef.current;
-      const ts = from2 + cx2 / rect2.width * (to - from2);
-      const anchor = selAnchorRef.current;
-      setDateRangeSelection([Math.min(anchor, ts), Math.max(anchor, ts)]);
-      return;
-    }
+  const tsAtClientX = reactExports.useCallback((clientX) => {
+    const canvas2 = canvasRef.current;
+    if (!canvas2) return null;
+    const rect = canvas2.getBoundingClientRect();
+    const [from2, to] = rangeRef.current;
+    return from2 + (clientX - rect.left - YAXIS_W) / (rect.width - YAXIS_W) * (to - from2);
+  }, []);
+  const rangeSelectTs = reactExports.useCallback((clientX) => {
+    const canvas2 = canvasRef.current;
+    if (!canvas2) return null;
+    const rect = canvas2.getBoundingClientRect();
+    const [from2, to] = rangeRef.current;
+    return from2 + (clientX - rect.left) / rect.width * (to - from2);
+  }, []);
+  const updateHover = reactExports.useCallback((clientX, clientY) => {
     const canvas2 = canvasRef.current;
     if (!canvas2) return;
-    const d = drag.current;
-    if (d && zoomRef.current !== "month" && zoomRef.current !== "day") {
-      const dx = e.clientX - d.startX;
-      if (Math.abs(dx) > 4) {
-        d.moved = true;
-        setGrabbing(true);
-      }
-      if (d.moved) {
-        setHover(null);
-        const shift2 = -(dx / canvas2.getBoundingClientRect().width) * (d.toMs - d.fromMs);
-        setVisibleRange([d.fromMs + shift2, d.toMs + shift2]);
-        return;
-      }
-    }
     const rect = canvas2.getBoundingClientRect();
-    const cx = e.clientX - rect.left;
-    const cy = e.clientY - rect.top;
+    const cx = clientX - rect.left;
+    const cy = clientY - rect.top;
     const hitEvent = eventAt(cx, cy, rect);
     if (hitEvent) {
       setHover({ x: cx, y: cy, eventId: hitEvent.id });
@@ -8153,26 +8136,20 @@ function TimelineCanvas() {
       }
     }
     setHover(found2 !== null ? { x: cx, y: cy, ...found2 } : null);
-  }, [rangeSelectMode, setDateRangeSelection, setVisibleRange, bucketSegments, zoomLevel, curveMode, barScaleMode, eventAt, eventBandH]);
-  const onMouseUp = reactExports.useCallback((e) => {
-    if (rangeSelectMode) return;
-    const d = drag.current;
-    drag.current = null;
-    setGrabbing(false);
-    if (!d || d.moved) return;
+  }, [bucketSegments, zoomLevel, curveMode, barScaleMode, eventAt, eventBandH]);
+  const handleTap = reactExports.useCallback((clientX, clientY) => {
     const canvas2 = canvasRef.current;
     if (!canvas2) return;
     const rect = canvas2.getBoundingClientRect();
-    const cx = e.clientX - rect.left;
+    const cx = clientX - rect.left;
     if (cx < YAXIS_W) return;
-    const hitEvent = eventAt(cx, e.clientY - rect.top, rect);
+    const hitEvent = eventAt(cx, clientY - rect.top, rect);
     if (hitEvent) {
       setEventsPanelOpen(true);
       setFocusedEventId(hitEvent.id);
       return;
     }
-    const [from2, to] = rangeRef.current;
-    const ts = from2 + (cx - YAXIS_W) / (rect.width - YAXIS_W) * (to - from2);
+    const ts = tsAtClientX(clientX);
     const level = zoomRef.current;
     const cd2 = new Date(ts);
     const bucketStart = level === "year" ? new Date(cd2.getFullYear(), 0, 1).getTime() : level === "month" ? new Date(cd2.getFullYear(), cd2.getMonth(), 1).getTime() : new Date(cd2.getFullYear(), cd2.getMonth(), cd2.getDate()).getTime();
@@ -8181,31 +8158,137 @@ function TimelineCanvas() {
       return;
     }
     if (level === "day") {
-      const c = new Date(ts);
-      const dayStart = new Date(c.getFullYear(), c.getMonth(), c.getDate()).getTime();
-      const dayEnd = new Date(c.getFullYear(), c.getMonth(), c.getDate() + 1).getTime();
+      const dayStart = new Date(cd2.getFullYear(), cd2.getMonth(), cd2.getDate()).getTime();
+      const dayEnd = new Date(cd2.getFullYear(), cd2.getMonth(), cd2.getDate() + 1).getTime();
       setSelectedPeriod([dayStart, dayEnd]);
       return;
     }
     const next = NEXT_LEVEL[level];
     if (next === "month") {
-      setYearRange(new Date(ts).getFullYear());
+      setYearRange(cd2.getFullYear());
       setZoomLevel("month");
       return;
     }
     if (next === "day") {
       setMonthRange(ts);
       setZoomLevel("day");
+    }
+  }, [eventAt, tsAtClientX, histogramBuckets, setSelectedPeriod, setYearRange, setMonthRange, setZoomLevel, setEventsPanelOpen, setFocusedEventId]);
+  const pinchZoom = reactExports.useCallback((direction, centerClientX) => {
+    const level = zoomRef.current;
+    if (direction === "out") {
+      if (level === "day") levelChangeRef.current("month");
+      else if (level === "month") levelChangeRef.current("year");
       return;
     }
-  }, [rangeSelectMode, setSelectedPeriod, setZoomLevel, setVisibleRange, setYearRange, setMonthRange, histogramBuckets, eventAt, setEventsPanelOpen, setFocusedEventId]);
-  const onMouseLeave = reactExports.useCallback(() => {
-    setHover(null);
-    if (!rangeSelectMode) {
+    const ts = tsAtClientX(centerClientX);
+    if (ts == null) return;
+    if (level === "year") {
+      setYearRange(new Date(ts).getFullYear());
+      setZoomLevel("month");
+    } else if (level === "month") {
+      setMonthRange(ts);
+      setZoomLevel("day");
+    }
+  }, [tsAtClientX, setYearRange, setMonthRange, setZoomLevel]);
+  const TAP_SLOP = 6;
+  const SWIPE_MIN = 50;
+  const PINCH_STEP = 1.35;
+  const pinchDistance = () => {
+    const [a, b] = [...pointers.current.values()];
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  const onPointerDown = reactExports.useCallback((e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2 && !rangeSelectMode) {
+      const d = drag.current;
+      if (d?.moved && zoomRef.current === "year") setVisibleRange([d.fromMs, d.toMs]);
       drag.current = null;
       setGrabbing(false);
+      setHover(null);
+      pinch.current = { startDist: pinchDistance(), fired: false };
+      gestureConsumed.current = true;
+      return;
     }
-  }, [rangeSelectMode]);
+    if (pointers.current.size > 1) return;
+    gestureConsumed.current = false;
+    if (rangeSelectMode) {
+      const ts = rangeSelectTs(e.clientX);
+      if (ts == null) return;
+      selAnchorRef.current = ts;
+      setDateRangeSelection([ts, ts]);
+    } else {
+      const [from2, to] = rangeRef.current;
+      drag.current = { startX: e.clientX, fromMs: from2, toMs: to, moved: false };
+    }
+  }, [rangeSelectMode, rangeSelectTs, setDateRangeSelection, setVisibleRange]);
+  const onPointerMove = reactExports.useCallback((e) => {
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (rangeSelectMode) {
+      setHover(null);
+      if (selAnchorRef.current === null || pointers.current.size > 1) return;
+      const ts = rangeSelectTs(e.clientX);
+      if (ts == null) return;
+      const anchor = selAnchorRef.current;
+      setDateRangeSelection([Math.min(anchor, ts), Math.max(anchor, ts)]);
+      return;
+    }
+    const p2 = pinch.current;
+    if (p2 && pointers.current.size === 2) {
+      if (p2.fired || p2.startDist <= 0) return;
+      const ratio = pinchDistance() / p2.startDist;
+      if (ratio >= PINCH_STEP || ratio <= 1 / PINCH_STEP) {
+        p2.fired = true;
+        const [a, b] = [...pointers.current.values()];
+        pinchZoom(ratio > 1 ? "in" : "out", (a.x + b.x) / 2);
+      }
+      return;
+    }
+    const d = drag.current;
+    if (d) {
+      const dx = e.clientX - d.startX;
+      if (Math.abs(dx) > TAP_SLOP) {
+        d.moved = true;
+        setGrabbing(true);
+      }
+      if (d.moved) {
+        setHover(null);
+        if (zoomRef.current === "year") {
+          const canvas2 = canvasRef.current;
+          if (!canvas2) return;
+          const shift2 = -(dx / canvas2.getBoundingClientRect().width) * (d.toMs - d.fromMs);
+          setVisibleRange([d.fromMs + shift2, d.toMs + shift2]);
+        }
+        return;
+      }
+    }
+    if (e.pointerType !== "touch") updateHover(e.clientX, e.clientY);
+  }, [rangeSelectMode, rangeSelectTs, setDateRangeSelection, setVisibleRange, pinchZoom, updateHover]);
+  const endPointer = reactExports.useCallback((e, cancelled) => {
+    if (!pointers.current.delete(e.pointerId)) return;
+    if (pointers.current.size < 2) pinch.current = null;
+    if (rangeSelectMode) return;
+    const d = drag.current;
+    drag.current = null;
+    setGrabbing(false);
+    if (cancelled || !d || gestureConsumed.current) return;
+    if (!d.moved) {
+      handleTap(e.clientX, e.clientY);
+      return;
+    }
+    const level = zoomRef.current;
+    const dx = e.clientX - d.startX;
+    if ((level === "month" || level === "day") && Math.abs(dx) >= SWIPE_MIN) {
+      stepPeriod(dx < 0 ? 1 : -1);
+    }
+  }, [rangeSelectMode, handleTap, stepPeriod]);
+  const onPointerUp = reactExports.useCallback((e) => endPointer(e, false), [endPointer]);
+  const onPointerCancel = reactExports.useCallback((e) => endPointer(e, true), [endPointer]);
+  const onPointerLeave = reactExports.useCallback((e) => {
+    if (pointers.current.size === 0 || e.pointerType !== "touch") setHover(null);
+  }, []);
   const handleLevelChange = reactExports.useCallback((level) => {
     const ext = extentRef.current;
     if (level === "year") {
@@ -8246,6 +8329,7 @@ function TimelineCanvas() {
     setVisibleRange([newFrom, newTo]);
     setZoomLevel(level);
   }, [setVisibleRange, setZoomLevel, setYearRange, setMonthRange, setSelectedPeriod]);
+  levelChangeRef.current = handleLevelChange;
   const panLeft = reactExports.useCallback(() => {
     if (zoomRef.current === "month") {
       const [from22, to2] = rangeRef.current;
@@ -8497,12 +8581,15 @@ function TimelineCanvas() {
             display: "block",
             width: "100%",
             height: "100%",
-            cursor: rangeSelectMode ? "crosshair" : grabbing ? "grabbing" : "default"
+            cursor: rangeSelectMode ? "crosshair" : grabbing ? "grabbing" : "default",
+            // Gestures are ours: stop the browser panning/zooming the page instead
+            touchAction: "none"
           },
-          onMouseDown,
-          onMouseMove,
-          onMouseUp,
-          onMouseLeave
+          onPointerDown,
+          onPointerMove,
+          onPointerUp,
+          onPointerCancel,
+          onPointerLeave
         }
       ),
       hover && (hoverInfo || hoverEvent) && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: {
@@ -341636,6 +341723,89 @@ const primaryBtn = {
   borderRadius: 6,
   cursor: "pointer"
 };
+const LONG_PRESS_MS = 500;
+const MOVE_SLOP_PX = 10;
+function usePress(onLongPress) {
+  const cb2 = reactExports.useRef(onLongPress);
+  cb2.current = onLongPress;
+  const st = reactExports.useRef({ type: "mouse", timer: 0, x: 0, y: 0, fired: false });
+  const clear = () => {
+    if (st.current.timer) {
+      window.clearTimeout(st.current.timer);
+      st.current.timer = 0;
+    }
+  };
+  const fire = (x2, y2) => {
+    clear();
+    st.current.fired = true;
+    swallowTapAftermath();
+    cb2.current?.({ clientX: x2, clientY: y2, preventDefault() {
+    }, stopPropagation() {
+    } });
+  };
+  reactExports.useEffect(() => clear, []);
+  const handlers2 = reactExports.useMemo(() => ({
+    onPointerDown(e) {
+      const s = st.current;
+      clear();
+      s.type = e.pointerType;
+      s.fired = false;
+      s.x = e.clientX;
+      s.y = e.clientY;
+      if (e.pointerType !== "mouse" && cb2.current) {
+        s.timer = window.setTimeout(() => fire(s.x, s.y), LONG_PRESS_MS);
+      }
+    },
+    onPointerMove(e) {
+      const s = st.current;
+      if (s.timer && Math.hypot(e.clientX - s.x, e.clientY - s.y) > MOVE_SLOP_PX) clear();
+    },
+    // pointercancel also covers the browser taking over the touch to scroll
+    onPointerUp: clear,
+    onPointerCancel: clear,
+    onContextMenuCapture(e) {
+      if (st.current.type === "mouse") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!st.current.fired && cb2.current) fire(e.clientX, e.clientY);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
+  const isTouch = reactExports.useCallback(() => st.current.type !== "mouse", []);
+  return { handlers: handlers2, isTouch };
+}
+const AFTERMATH_EVENTS = ["mousedown", "mouseup", "click", "dblclick"];
+function swallowTapAftermath() {
+  const block = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  let liftTimer = 0;
+  const done = () => {
+    window.clearTimeout(liftTimer);
+    for (const t2 of AFTERMATH_EVENTS) window.removeEventListener(t2, block, true);
+    window.removeEventListener("pointerdown", done, true);
+    window.removeEventListener("pointerup", onLift, true);
+    window.removeEventListener("pointercancel", onLift, true);
+  };
+  const onLift = () => {
+    liftTimer = window.setTimeout(done, 400);
+  };
+  for (const t2 of AFTERMATH_EVENTS) window.addEventListener(t2, block, true);
+  window.addEventListener("pointerdown", done, true);
+  window.addEventListener("pointerup", onLift, true);
+  window.addEventListener("pointercancel", onLift, true);
+}
+function mouseHover(onEnter, onLeave) {
+  return {
+    onPointerEnter: (e) => {
+      if (e.pointerType === "mouse") onEnter();
+    },
+    onPointerLeave: (e) => {
+      if (e.pointerType === "mouse") onLeave();
+    }
+  };
+}
 function useEntryContextMenu(entries) {
   const {
     selectedIds,
@@ -342003,19 +342173,17 @@ function useEntryContextMenu(entries) {
           "div",
           {
             ref: groupRowRef,
-            onMouseEnter: () => {
+            ...mouseHover(() => {
               setGroupSubOpen(true);
               setShelfSubOpen(null);
-            },
-            onMouseLeave: () => setGroupSubOpen(false),
+            }, () => setGroupSubOpen(false)),
             children: [
               /* @__PURE__ */ jsxRuntimeExports.jsx(MenuItem, { label: "Add to group", trailing: "›", onClick: () => setGroupSubOpen((o) => !o) }),
               groupSubOpen && /* @__PURE__ */ jsxRuntimeExports.jsx(
                 "div",
                 {
                   ref: groupSubRef,
-                  onMouseEnter: () => setGroupSubOpen(true),
-                  onMouseLeave: () => setGroupSubOpen(false),
+                  ...mouseHover(() => setGroupSubOpen(true), () => setGroupSubOpen(false)),
                   style: {
                     position: "fixed",
                     zIndex: 102,
@@ -342049,11 +342217,10 @@ function useEntryContextMenu(entries) {
           "div",
           {
             ref: kind === "book" ? bookRowRef : recipeRowRef,
-            onMouseEnter: () => {
+            ...mouseHover(() => {
               setShelfSubOpen(kind);
               setGroupSubOpen(false);
-            },
-            onMouseLeave: () => setShelfSubOpen((open) => open === kind ? null : open),
+            }, () => setShelfSubOpen((open) => open === kind ? null : open)),
             children: [
               /* @__PURE__ */ jsxRuntimeExports.jsx(
                 MenuItem,
@@ -342067,8 +342234,7 @@ function useEntryContextMenu(entries) {
                 "div",
                 {
                   ref: shelfSubRef,
-                  onMouseEnter: () => setShelfSubOpen(kind),
-                  onMouseLeave: () => setShelfSubOpen((open) => open === kind ? null : open),
+                  ...mouseHover(() => setShelfSubOpen(kind), () => setShelfSubOpen((open) => open === kind ? null : open)),
                   style: {
                     position: "fixed",
                     zIndex: 102,
@@ -342431,8 +342597,12 @@ function MenuItem({ label, onClick, danger, trailing, swatch, sublabel }) {
         whiteSpace: "nowrap",
         userSelect: "none"
       },
-      onMouseEnter: (e) => e.currentTarget.style.background = "var(--bg-hover)",
-      onMouseLeave: (e) => e.currentTarget.style.background = "",
+      onPointerEnter: (e) => {
+        if (e.pointerType === "mouse") e.currentTarget.style.background = "var(--bg-hover)";
+      },
+      onPointerLeave: (e) => {
+        e.currentTarget.style.background = "";
+      },
       children: [
         swatch && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { style: { width: 10, height: 10, borderRadius: 3, background: swatch, flexShrink: 0 } }),
         /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis" }, children: [
@@ -342568,15 +342738,29 @@ const Thumb = React$2.memo(function Thumb2({ entry, size }) {
     /* @__PURE__ */ jsxRuntimeExports.jsx(VolumeBadgeDot, { volumeId: entry.volume_id })
   ] });
 });
-const GridCell = React$2.memo(function GridCell2({ entry, selected, onSelect, onActivate, onContextMenu, size }) {
+function useItemPress({ entry, onSelect, onActivate, onContextMenu }) {
+  const { handlers: handlers2, isTouch } = usePress(onContextMenu ? (p2) => onContextMenu(p2, entry) : void 0);
+  return {
+    ...handlers2,
+    onClick: (e) => {
+      onSelect(e, entry);
+      if (isTouch()) onActivate(entry);
+    },
+    onDoubleClick: () => {
+      if (!isTouch()) onActivate(entry);
+    },
+    onContextMenu: onContextMenu ? (e) => onContextMenu(e, entry) : void 0
+  };
+}
+const GridCell = React$2.memo(function GridCell2({ size, ...props }) {
+  const { entry, selected } = props;
+  const press = useItemPress(props);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(
     "div",
     {
       "data-entry-id": entry.id,
       "data-selected": selected ? "1" : "0",
-      onClick: (e) => onSelect(e, entry),
-      onDoubleClick: () => onActivate(entry),
-      onContextMenu: onContextMenu ? (e) => onContextMenu(e, entry) : void 0,
+      ...press,
       style: {
         display: "flex",
         flexDirection: "column",
@@ -342606,15 +342790,15 @@ const GridCell = React$2.memo(function GridCell2({ entry, selected, onSelect, on
     }
   );
 });
-const ListRow = React$2.memo(function ListRow2({ entry, selected, onSelect, onActivate, onContextMenu }) {
+const ListRow = React$2.memo(function ListRow2(props) {
+  const { entry, selected } = props;
+  const press = useItemPress(props);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(
     "div",
     {
       "data-entry-id": entry.id,
       "data-selected": selected ? "1" : "0",
-      onClick: (e) => onSelect(e, entry),
-      onDoubleClick: () => onActivate(entry),
-      onContextMenu: onContextMenu ? (e) => onContextMenu(e, entry) : void 0,
+      ...press,
       style: {
         display: "grid",
         gridTemplateColumns: "32px 1fr 90px 180px",
@@ -342745,8 +342929,11 @@ function FilesView() {
     selectedIds,
     setSelection,
     lastSelectedId,
-    groups
+    groups,
+    searchFilters,
+    setSearchFilters
   } = useStore();
+  const filters = searchFilters;
   const [viewMode, setViewMode] = reactExports.useState("medium");
   const [sortBy, setSortBy] = reactExports.useState("date");
   const [sortDir, setSortDir] = reactExports.useState("desc");
@@ -342780,17 +342967,17 @@ function FilesView() {
     inFlightRef.current = /* @__PURE__ */ new Set();
     bumpCacheVersion();
     const groupId = selectedGroupId ?? void 0;
-    window.api.entries.listAllCount({ groupId }).then((count) => {
+    window.api.entries.listAllCount({ groupId, filters }).then((count) => {
       if (epochRef.current === epoch) setTotal(count);
     });
     if (sortBy === "date") {
-      window.api.entries.monthBuckets({ groupId, sortDir }).then((buckets) => {
+      window.api.entries.monthBuckets({ groupId, filters, sortDir }).then((buckets) => {
         if (epochRef.current === epoch) setMonthBuckets(buckets);
       });
     } else {
       setMonthBuckets([]);
     }
-  }, [selectedGroupId, sortBy, sortDir]);
+  }, [selectedGroupId, filters, sortBy, sortDir]);
   reactExports.useEffect(() => {
     setTotal(0);
     setMonthBuckets([]);
@@ -342798,7 +342985,7 @@ function FilesView() {
     setScrollTop(0);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
     reload();
-  }, [selectedGroupId, sortBy, sortDir]);
+  }, [selectedGroupId, filters, sortBy, sortDir]);
   const refreshMountedRef = reactExports.useRef(false);
   reactExports.useEffect(() => {
     if (!refreshMountedRef.current) {
@@ -342922,7 +343109,7 @@ function FilesView() {
     for (let p2 = firstPage; p2 <= lastPage; p2++) {
       if (pageCacheRef.current.has(p2) || inFlightRef.current.has(p2)) continue;
       inFlightRef.current.add(p2);
-      window.api.entries.listAll({ groupId, sortBy, sortDir, limit: PAGE_SIZE$1, offset: p2 * PAGE_SIZE$1 }).then((page) => {
+      window.api.entries.listAll({ groupId, filters, sortBy, sortDir, limit: PAGE_SIZE$1, offset: p2 * PAGE_SIZE$1 }).then((page) => {
         inFlightRef.current.delete(p2);
         if (epochRef.current !== epoch) return;
         pageCacheRef.current.set(p2, page);
@@ -342930,7 +343117,7 @@ function FilesView() {
         bumpCacheVersion();
       });
     }
-  }, [total, minVisibleIndex, maxVisibleIndex, selectedGroupId, sortBy, sortDir, cacheVersion]);
+  }, [total, minVisibleIndex, maxVisibleIndex, selectedGroupId, filters, sortBy, sortDir, cacheVersion]);
   const renderEntry = (entry) => {
     const selected = selectedIds.has(entry.id);
     const common = { entry, selected, onSelect, onActivate, onContextMenu: onEntryContextMenu };
@@ -342993,13 +343180,45 @@ function FilesView() {
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 1, height: 18, background: "var(--border)", margin: "0 4px" } }),
         /* @__PURE__ */ jsxRuntimeExports.jsx(AssignDropdown, { selectedIds, groups, onAssign: handleAssign })
       ] }),
+      filters && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { width: 1, height: 18, background: "var(--border)", margin: "0 4px" } }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+          fontSize: 12,
+          padding: "2px 4px 2px 8px",
+          borderRadius: 10,
+          background: "var(--bg-selected)",
+          color: "var(--text-2)"
+        }, children: [
+          "Filtered",
+          /* @__PURE__ */ jsxRuntimeExports.jsx(
+            "button",
+            {
+              onClick: () => setSearchFilters(null),
+              title: "Clear search filters",
+              style: {
+                background: "none",
+                border: "none",
+                cursor: "pointer",
+                color: "var(--text-3)",
+                fontSize: 13,
+                lineHeight: 1,
+                padding: "0 4px"
+              },
+              children: "✕"
+            }
+          )
+        ] })
+      ] }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { style: { marginLeft: "auto", fontSize: 12, color: "var(--text-3)" }, children: [
         total,
         " ",
-        total === 1 ? "item" : "items"
+        filters ? total === 1 ? "match" : "matches" : total === 1 ? "item" : "items"
       ] })
     ] }),
-    recentTotal > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { borderBottom: "1px solid var(--border-light)", background: "var(--bg-surface)", flexShrink: 0 }, children: [
+    recentTotal > 0 && !filters && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { style: { borderBottom: "1px solid var(--border-light)", background: "var(--bg-surface)", flexShrink: 0 }, children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs(
         "header",
         {
@@ -343049,7 +343268,7 @@ function FilesView() {
       justifyContent: "center",
       color: "var(--text-4)",
       fontSize: 13
-    }, children: "No entries" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "relative", height: totalHeight }, children: rows.slice(startIdx, endIdx + 1).map((row, i) => {
+    }, children: filters ? "No matches" : "No entries" }) : /* @__PURE__ */ jsxRuntimeExports.jsx("div", { style: { position: "relative", height: totalHeight }, children: rows.slice(startIdx, endIdx + 1).map((row, i) => {
       const index = startIdx + i;
       const top = offsets[index];
       if (row.kind === "header") {
@@ -364777,6 +364996,7 @@ function GroupNode(props) {
   } = props;
   const [hovered, setHovered] = reactExports.useState(false);
   const { group, children } = node;
+  const press = usePress((p2) => onContextMenu(group, p2));
   const isExpanded = expanded.has(group.id);
   const isSelected = selectedGroupId === group.id;
   const isRenaming = rename?.id === group.id;
@@ -364785,8 +365005,8 @@ function GroupNode(props) {
     /* @__PURE__ */ jsxRuntimeExports.jsxs(
       "div",
       {
-        onMouseEnter: () => setHovered(true),
-        onMouseLeave: () => setHovered(false),
+        ...press.handlers,
+        ...mouseHover(() => setHovered(true), () => setHovered(false)),
         onClick: () => {
           if (!isRenaming) onSelect(isSelected ? null : group.id);
         },
@@ -366001,6 +366221,7 @@ function ResultCard({ entry, onOpen }) {
   const { selectedIds, setSelection } = useStore();
   const isSelected = selectedIds.has(entry.id);
   const thumbSrc = entry.thumbnail_small ? `timeline:///${entry.thumbnail_small}` : null;
+  const { handlers: handlers2, isTouch } = usePress();
   const handleClick2 = reactExports.useCallback((e) => {
     if (e.metaKey || e.ctrlKey) {
       const next = new Set(selectedIds);
@@ -366010,12 +366231,16 @@ function ResultCard({ entry, onOpen }) {
     } else {
       setSelection(/* @__PURE__ */ new Set([entry.id]), entry.id);
     }
-  }, [entry.id, selectedIds, setSelection]);
+    if (isTouch()) onOpen(entry.id);
+  }, [entry.id, selectedIds, setSelection, isTouch, onOpen]);
   return /* @__PURE__ */ jsxRuntimeExports.jsxs(
     "div",
     {
+      ...handlers2,
       onClick: handleClick2,
-      onDoubleClick: () => onOpen(entry.id),
+      onDoubleClick: () => {
+        if (!isTouch()) onOpen(entry.id);
+      },
       style: {
         width: 140,
         borderRadius: 8,
@@ -366065,7 +366290,7 @@ function ResultCard({ entry, onOpen }) {
   );
 }
 function SearchResults() {
-  const { searchFilters, setSearchFilters, setActiveEntryId } = useStore();
+  const { searchFilters, setSearchFilters, setActiveEntryId, activeView } = useStore();
   const scrollRef = reactExports.useRef(null);
   const [scrollLeft, setScrollLeft] = reactExports.useState(0);
   const [viewportWidth, setViewportWidth] = reactExports.useState(0);
@@ -366114,7 +366339,7 @@ function SearchResults() {
       });
     }
   }, [searchFilters, startIdx, endIdx, total]);
-  if (searchFilters === null) return null;
+  if (searchFilters === null || activeView === "files") return null;
   const totalWidth = total > 0 ? total * step - CARD_GAP + H_PADDING * 2 : 0;
   const visible = [];
   for (let i = startIdx; i <= endIdx; i++) {
@@ -366199,7 +366424,7 @@ function fromDateInput(v2) {
   return Number.isFinite(t2) ? t2 : null;
 }
 function SearchBar() {
-  const { tags, setTags, setSearchFilters } = useStore();
+  const { tags, setTags, searchFilters, setSearchFilters } = useStore();
   const [text, setText] = reactExports.useState("");
   const [open, setOpen] = reactExports.useState(false);
   const [types, setTypes] = reactExports.useState(/* @__PURE__ */ new Set());
@@ -366212,6 +366437,15 @@ function SearchBar() {
   reactExports.useEffect(() => {
     window.api.tags.list().then(setTags);
   }, [setTags]);
+  reactExports.useEffect(() => {
+    if (searchFilters !== null) return;
+    setText("");
+    setTypes(/* @__PURE__ */ new Set());
+    setFromDate("");
+    setToDate("");
+    setFileName("");
+    setSelectedTagIds(/* @__PURE__ */ new Set());
+  }, [searchFilters]);
   reactExports.useEffect(() => {
     if (!open) return;
     const onDoc = (e) => {
@@ -371149,7 +371383,8 @@ function IngestProgressBar() {
 function Main() {
   const { ingestProgress, syncProgress, selectedPeriod, selectedLocation, fileBrowserOpen, openJournalModal, activeView, setActiveView, searchFilters, settings, setSettings } = useStore();
   const browserOpen = fileBrowserOpen || selectedPeriod !== null || selectedLocation !== null;
-  const bottomOpen = browserOpen || searchFilters !== null;
+  const searchStripOpen = searchFilters !== null && activeView !== "files";
+  const bottomOpen = browserOpen || searchStripOpen;
   const isSyncing = syncProgress !== null && syncProgress.phase !== "done";
   const isImporting = ingestProgress !== null && !ingestProgress.done;
   const [importPending, setImportPending] = reactExports.useState(null);

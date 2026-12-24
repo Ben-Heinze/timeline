@@ -5,6 +5,7 @@ import PeopleEditor from './PeopleEditor'
 import { GroupPickerList } from './GroupPicker'
 import ChangeDateModal from './ChangeDateModal'
 import SetLocationModal from './SetLocationModal'
+import { mouseHover, type MenuPoint } from './usePress'
 import type { Entry, ShelfCategory, ShelfItemInfo, ShelfKind, Tag } from '../../shared/types'
 
 interface ContextMenuState {
@@ -89,7 +90,7 @@ export function useEntryContextMenu(entries: Entry[]) {
   // stable — passing it to hundreds of memoized rows must not invalidate them.
   const selectedIdsRef = useRef(selectedIds)
   selectedIdsRef.current = selectedIds
-  const onEntryContextMenu = useCallback((e: React.MouseEvent, entry: Entry) => {
+  const onEntryContextMenu = useCallback((e: MenuPoint, entry: Entry) => {
     e.preventDefault()
     // Right-clicking outside the current selection retargets it to just that entry
     const selectedIds = selectedIdsRef.current
@@ -402,15 +403,13 @@ export function useEntryContextMenu(entries: Entry[]) {
             <MenuItem label="Tag people…" onClick={openPeopleModal} />
             <div
               ref={groupRowRef}
-              onMouseEnter={() => { setGroupSubOpen(true); setShelfSubOpen(null) }}
-              onMouseLeave={() => setGroupSubOpen(false)}
+              {...mouseHover(() => { setGroupSubOpen(true); setShelfSubOpen(null) }, () => setGroupSubOpen(false))}
             >
               <MenuItem label="Add to group" trailing="›" onClick={() => setGroupSubOpen(o => !o)} />
               {groupSubOpen && (
                 <div
                   ref={groupSubRef}
-                  onMouseEnter={() => setGroupSubOpen(true)}
-                  onMouseLeave={() => setGroupSubOpen(false)}
+                  {...mouseHover(() => setGroupSubOpen(true), () => setGroupSubOpen(false))}
                   style={{
                     position: 'fixed', zIndex: 102,
                     left: groupSubPos ? groupSubPos.left : 0,
@@ -437,8 +436,7 @@ export function useEntryContextMenu(entries: Entry[]) {
               <div
                 key={kind}
                 ref={kind === 'book' ? bookRowRef : recipeRowRef}
-                onMouseEnter={() => { setShelfSubOpen(kind); setGroupSubOpen(false) }}
-                onMouseLeave={() => setShelfSubOpen(open => open === kind ? null : open)}
+                {...mouseHover(() => { setShelfSubOpen(kind); setGroupSubOpen(false) }, () => setShelfSubOpen(open => open === kind ? null : open))}
               >
                 <MenuItem
                   label={`Add to ${kind === 'book' ? 'Books' : 'Recipes'}`}
@@ -448,8 +446,7 @@ export function useEntryContextMenu(entries: Entry[]) {
                 {shelfSubOpen === kind && (
                   <div
                     ref={shelfSubRef}
-                    onMouseEnter={() => setShelfSubOpen(kind)}
-                    onMouseLeave={() => setShelfSubOpen(open => open === kind ? null : open)}
+                    {...mouseHover(() => setShelfSubOpen(kind), () => setShelfSubOpen(open => open === kind ? null : open))}
                     style={{
                       position: 'fixed', zIndex: 102,
                       left: shelfSubPos ? shelfSubPos.left : 0,
@@ -750,8 +747,8 @@ function MenuItem({ label, onClick, danger, trailing, swatch, sublabel }: {
         color: danger ? 'var(--danger, #e5484d)' : 'var(--text)',
         whiteSpace: 'nowrap', userSelect: 'none',
       }}
-      onMouseEnter={e => (e.currentTarget as HTMLDivElement).style.background = 'var(--bg-hover)'}
-      onMouseLeave={e => (e.currentTarget as HTMLDivElement).style.background = ''}
+      onPointerEnter={e => { if (e.pointerType === 'mouse') e.currentTarget.style.background = 'var(--bg-hover)' }}
+      onPointerLeave={e => { e.currentTarget.style.background = '' }}
     >
       {swatch && (
         <span style={{ width: 10, height: 10, borderRadius: 3, background: swatch, flexShrink: 0 }} />

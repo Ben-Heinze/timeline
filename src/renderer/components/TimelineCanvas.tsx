@@ -152,7 +152,7 @@ function Scrollbar({ dataExtent, visibleRange, onPan }: {
   const thumbWidth = Math.max(0.04, Math.min(1, vRange / dataRange))
 
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
+    const onMove = (e: PointerEvent) => {
       const d = dragRef.current
       if (!d || !trackRef.current || vRange >= dataRange) return
       const trackW = trackRef.current.getBoundingClientRect().width
@@ -161,9 +161,14 @@ function Scrollbar({ dataExtent, visibleRange, onPan }: {
       onPan([newFrom, newFrom + vRange])
     }
     const onUp = () => { dragRef.current = null }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    return () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp) }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    return () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
   }, [dFrom, dTo, dataRange, vRange, onPan])
 
   return (
@@ -180,7 +185,7 @@ function Scrollbar({ dataExtent, visibleRange, onPan }: {
       style={{ height: 20, position: 'relative', background: 'var(--bg-subtle)', borderTop: '1px solid var(--border)', cursor: 'pointer', flexShrink: 0 }}
     >
       <div
-        onMouseDown={e => { dragRef.current = { startX: e.clientX, startFrom: vFrom }; e.stopPropagation(); e.preventDefault() }}
+        onPointerDown={e => { dragRef.current = { startX: e.clientX, startFrom: vFrom }; e.stopPropagation(); e.preventDefault() }}
         onClick={e => e.stopPropagation()}
         style={{
           position: 'absolute',
@@ -188,6 +193,7 @@ function Scrollbar({ dataExtent, visibleRange, onPan }: {
           width: `${thumbWidth * 100}%`,
           top: 4, bottom: 4,
           background: 'var(--scrollbar-thumb)', borderRadius: 4, cursor: 'grab', minWidth: 24,
+          touchAction: 'none',
         }}
       />
     </div>
@@ -668,25 +674,26 @@ export default function TimelineCanvas() {
     ctx.stroke()
   }, [visibleRange, bucketSegments, groups, selectedPeriod, size, zoomLevel, dateRangeSelection, dataExtent, themeVars, curveMode, curveTension, barScaleMode, eventLanes, eventBandH, spotifyPanelOpen, listeningBuckets])
 
+  // Month/day levels show a fixed window: step it one year/month (wheel, swipe)
+  const stepPeriod = useCallback((dir: 1 | -1) => {
+    if (zoomRef.current === 'month') {
+      const [from, to] = rangeRef.current
+      const newYear = new Date((from + to) / 2).getFullYear() + dir
+      setSelectedYear(newYear)
+      setVisibleRange([new Date(newYear, 0, 1).getTime(), new Date(newYear + 1, 0, 1).getTime()])
+    } else if (zoomRef.current === 'day') {
+      const [from] = rangeRef.current
+      const newMonthStart = addMonths(monthStartMs(from), dir)
+      setSelectedMonthStart(newMonthStart)
+      setVisibleRange([newMonthStart, addMonths(newMonthStart, 1)])
+    }
+  }, [setVisibleRange, setSelectedYear, setSelectedMonthStart])
+
   // Wheel → pan
   const handleWheel = useCallback((e: WheelEvent) => {
     e.preventDefault()
-    if (zoomRef.current === 'month') {
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        const [from, to] = rangeRef.current
-        const newYear = new Date((from + to) / 2).getFullYear() + (e.deltaY > 0 ? 1 : -1)
-        setSelectedYear(newYear)
-        setVisibleRange([new Date(newYear, 0, 1).getTime(), new Date(newYear + 1, 0, 1).getTime()])
-      }
-      return
-    }
-    if (zoomRef.current === 'day') {
-      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-        const [from] = rangeRef.current
-        const newMonthStart = addMonths(monthStartMs(from), e.deltaY > 0 ? 1 : -1)
-        setSelectedMonthStart(newMonthStart)
-        setVisibleRange([newMonthStart, addMonths(newMonthStart, 1)])
-      }
+    if (zoomRef.current === 'month' || zoomRef.current === 'day') {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) stepPeriod(e.deltaY > 0 ? 1 : -1)
       return
     }
     const [from, to] = rangeRef.current
@@ -702,7 +709,7 @@ export default function TimelineCanvas() {
       if (newTo   > hi) { newTo = hi;   newFrom = newTo - width }
     }
     setVisibleRange([newFrom, newTo])
-  }, [setVisibleRange, setSelectedYear, setSelectedMonthStart])
+  }, [setVisibleRange, stepPeriod])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -711,7 +718,7 @@ export default function TimelineCanvas() {
     return () => canvas.removeEventListener('wheel', handleWheel)
   }, [handleWheel])
 
-  // Global mouseup for range select finalization
+  // Global pointerup for range select finalization
   useEffect(() => {
     if (!rangeSelectMode) return
     const onUp = () => {
@@ -723,8 +730,9 @@ export default function TimelineCanvas() {
       selAnchorRef.current = null
       setDateRangeSelection(null)
     }
-    window.addEventListener('mouseup', onUp)
-    return () => window.removeEventListener('mouseup', onUp)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+    return () => { window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp) }
   }, [rangeSelectMode, setPendingDateRange, setDateRangeSelection])
 
   // Escape: exit range select mode
@@ -755,65 +763,49 @@ export default function TimelineCanvas() {
     setSelectedPeriod(null)  // scope changed — unpin any clicked day so the file browser follows
   }, [setVisibleRange, setSelectedPeriod])
 
-  // Drag: pan (or select in range select mode)
+  // ── Pointer input (mouse, touch, pen share one path) ──────────────────────
+  // Year level: drag pans freely. Month/day levels have fixed windows, so a
+  // horizontal swipe steps to the previous/next year/month instead (the same
+  // thing the wheel does). Two-finger pinch moves between zoom levels.
+  // A press that never travels past TAP_SLOP is a tap/click: drill down.
   const drag = useRef<{ startX: number; fromMs: number; toMs: number; moved: boolean } | null>(null)
   const [grabbing, setGrabbing] = useState(false)
+  const pointers = useRef<Map<number, { x: number; y: number }>>(new Map())
+  const pinch = useRef<{ startDist: number; fired: boolean } | null>(null)
+  // Set once a pinch starts; swallows the tap/swipe of the finger(s) still down
+  // until every pointer is lifted.
+  const gestureConsumed = useRef(false)
+  // handleLevelChange is declared further down; read it through a ref.
+  const levelChangeRef = useRef<(level: ZoomLevel) => void>(() => {})
 
   // Hovered bucket or event band for the tooltip (cursor position is relative
   // to the canvas container); groupId is set when the cursor is over a group's
   // stacked segment, eventId when it's over a life-event lane
   const [hover, setHover] = useState<{ x: number; y: number; bucketStart?: number; groupId?: number; eventId?: number } | null>(null)
 
-  const onMouseDown = useCallback((e: React.MouseEvent) => {
-    if (rangeSelectMode) {
-      const canvas = canvasRef.current
-      if (!canvas) return
-      const rect = canvas.getBoundingClientRect()
-      const cx = e.clientX - rect.left
-      const [from, to] = rangeRef.current
-      const ts = from + (cx / rect.width) * (to - from)
-      selAnchorRef.current = ts
-      setDateRangeSelection([ts, ts])
-    } else {
-      const [from, to] = rangeRef.current
-      drag.current = { startX: e.clientX, fromMs: from, toMs: to, moved: false }
-    }
-  }, [rangeSelectMode, setDateRangeSelection])
+  const tsAtClientX = useCallback((clientX: number): number | null => {
+    const canvas = canvasRef.current
+    if (!canvas) return null
+    const rect = canvas.getBoundingClientRect()
+    const [from, to] = rangeRef.current
+    return from + ((clientX - rect.left - YAXIS_W) / (rect.width - YAXIS_W)) * (to - from)
+  }, [])
 
-  const onMouseMove = useCallback((e: React.MouseEvent) => {
-    if (rangeSelectMode) {
-      setHover(null)
-      if (selAnchorRef.current === null) return
-      const canvas = canvasRef.current
-      if (!canvas) return
-      const rect = canvas.getBoundingClientRect()
-      const cx = e.clientX - rect.left
-      const [from, to] = rangeRef.current
-      const ts = from + (cx / rect.width) * (to - from)
-      const anchor = selAnchorRef.current
-      setDateRangeSelection([Math.min(anchor, ts), Math.max(anchor, ts)])
-      return
-    }
+  const rangeSelectTs = useCallback((clientX: number): number | null => {
+    const canvas = canvasRef.current
+    if (!canvas) return null
+    const rect = canvas.getBoundingClientRect()
+    const [from, to] = rangeRef.current
+    return from + ((clientX - rect.left) / rect.width) * (to - from)
+  }, [])
 
+  // Hover: find the bucket whose bar contains the cursor (same geometry as the draw code)
+  const updateHover = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current
     if (!canvas) return
-
-    const d = drag.current
-    if (d && zoomRef.current !== 'month' && zoomRef.current !== 'day') {
-      const dx = e.clientX - d.startX
-      if (Math.abs(dx) > 4) { d.moved = true; setGrabbing(true) }
-      if (d.moved) {
-        setHover(null)
-        const shift = -(dx / canvas.getBoundingClientRect().width) * (d.toMs - d.fromMs)
-        setVisibleRange([d.fromMs + shift, d.toMs + shift])
-        return
-      }
-    }
-
-    // Hover: find the bucket whose bar contains the cursor (same geometry as the draw code)
     const rect = canvas.getBoundingClientRect()
-    const cx = e.clientX - rect.left
-    const cy = e.clientY - rect.top
+    const cx = clientX - rect.left
+    const cy = clientY - rect.top
 
     const hitEvent = eventAt(cx, cy, rect)
     if (hitEvent) {
@@ -861,31 +853,25 @@ export default function TimelineCanvas() {
       }
     }
     setHover(found !== null ? { x: cx, y: cy, ...found } : null)
-  }, [rangeSelectMode, setDateRangeSelection, setVisibleRange, bucketSegments, zoomLevel, curveMode, barScaleMode, eventAt, eventBandH])
+  }, [bucketSegments, zoomLevel, curveMode, barScaleMode, eventAt, eventBandH])
 
-  // Click: drill down / open the file browser (not used in range select mode — handled globally)
-  const onMouseUp = useCallback((e: React.MouseEvent) => {
-    if (rangeSelectMode) return  // handled by global mouseup effect
-    const d = drag.current
-    drag.current = null
-    setGrabbing(false)
-    if (!d || d.moved) return
+  // Tap / click: drill down, open an event, or pin a day
+  const handleTap = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current
     if (!canvas) return
     const rect = canvas.getBoundingClientRect()
-    const cx   = e.clientX - rect.left
+    const cx   = clientX - rect.left
     if (cx < YAXIS_W) return
 
-    // Clicking an event band opens the panel with that event expanded
-    const hitEvent = eventAt(cx, e.clientY - rect.top, rect)
+    // Tapping an event band opens the panel with that event expanded
+    const hitEvent = eventAt(cx, clientY - rect.top, rect)
     if (hitEvent) {
       setEventsPanelOpen(true)
       setFocusedEventId(hitEvent.id)
       return
     }
 
-    const [from, to] = rangeRef.current
-    const ts    = from + ((cx - YAXIS_W) / (rect.width - YAXIS_W)) * (to - from)
+    const ts    = tsAtClientX(clientX)!
     const level = zoomRef.current
 
     // Only drill into periods that actually have a bar (bucket_start is calendar-aligned from SQL)
@@ -895,43 +881,169 @@ export default function TimelineCanvas() {
       level === 'month' ? new Date(cd.getFullYear(), cd.getMonth(), 1).getTime() :
                           new Date(cd.getFullYear(), cd.getMonth(), cd.getDate()).getTime()
     if (!histogramBuckets.some(b => b.bucket_start === bucketStart && b.count > 0)) {
-      setSelectedPeriod(null)  // clicking empty graph space unpins the highlighted day
+      setSelectedPeriod(null)  // tapping empty graph space unpins the highlighted day
       return
     }
 
     if (level === 'day') {
-      // Snap click to the local calendar day (SQL buckets by local date)
-      const c = new Date(ts)
-      const dayStart = new Date(c.getFullYear(), c.getMonth(), c.getDate()).getTime()
-      const dayEnd   = new Date(c.getFullYear(), c.getMonth(), c.getDate() + 1).getTime()
+      // Snap to the local calendar day (SQL buckets by local date)
+      const dayStart = new Date(cd.getFullYear(), cd.getMonth(), cd.getDate()).getTime()
+      const dayEnd   = new Date(cd.getFullYear(), cd.getMonth(), cd.getDate() + 1).getTime()
       setSelectedPeriod([dayStart, dayEnd])
       return
     }
 
     const next = NEXT_LEVEL[level]
-
     if (next === 'month') {
-      // year → show the 12 months of the clicked year
-      setYearRange(new Date(ts).getFullYear())
+      // year → show the 12 months of the tapped year
+      setYearRange(cd.getFullYear())
       setZoomLevel('month')
       return
     }
-
     if (next === 'day') {
-      // month → show every day of the clicked month
+      // month → show every day of the tapped month
       setMonthRange(ts)
       setZoomLevel('day')
+    }
+  }, [eventAt, tsAtClientX, histogramBuckets, setSelectedPeriod, setYearRange, setMonthRange, setZoomLevel, setEventsPanelOpen, setFocusedEventId])
+
+  // Pinch: spread fingers → zoom into the period under the pinch centre;
+  // squeeze → back out one level. One step per pinch.
+  const pinchZoom = useCallback((direction: 'in' | 'out', centerClientX: number) => {
+    const level = zoomRef.current
+    if (direction === 'out') {
+      if (level === 'day') levelChangeRef.current('month')
+      else if (level === 'month') levelChangeRef.current('year')
       return
     }
-  }, [rangeSelectMode, setSelectedPeriod, setZoomLevel, setVisibleRange, setYearRange, setMonthRange, histogramBuckets, eventAt, setEventsPanelOpen, setFocusedEventId])
+    const ts = tsAtClientX(centerClientX)
+    if (ts == null) return
+    if (level === 'year') {
+      setYearRange(new Date(ts).getFullYear())
+      setZoomLevel('month')
+    } else if (level === 'month') {
+      setMonthRange(ts)
+      setZoomLevel('day')
+    }
+  }, [tsAtClientX, setYearRange, setMonthRange, setZoomLevel])
 
-  const onMouseLeave = useCallback(() => {
-    setHover(null)
-    if (!rangeSelectMode) {
+  const TAP_SLOP = 6       // px a press may wander and still count as a tap
+  const SWIPE_MIN = 50     // px of horizontal travel to step year/month
+  const PINCH_STEP = 1.35  // distance ratio (or its inverse) that triggers a level change
+
+  const pinchDistance = () => {
+    const [a, b] = [...pointers.current.values()]
+    return Math.hypot(a.x - b.x, a.y - b.y)
+  }
+
+  const onPointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    // Keep receiving moves/up even if the finger or cursor leaves the canvas
+    e.currentTarget.setPointerCapture(e.pointerId)
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+    if (pointers.current.size === 2 && !rangeSelectMode) {
+      // Second finger down: this is a pinch, not a pan/tap. Put the view back
+      // where the first finger's drag started so the pinch centre is stable.
+      const d = drag.current
+      if (d?.moved && zoomRef.current === 'year') setVisibleRange([d.fromMs, d.toMs])
       drag.current = null
       setGrabbing(false)
+      setHover(null)
+      pinch.current = { startDist: pinchDistance(), fired: false }
+      gestureConsumed.current = true
+      return
     }
-  }, [rangeSelectMode])
+    if (pointers.current.size > 1) return
+
+    gestureConsumed.current = false
+    if (rangeSelectMode) {
+      const ts = rangeSelectTs(e.clientX)
+      if (ts == null) return
+      selAnchorRef.current = ts
+      setDateRangeSelection([ts, ts])
+    } else {
+      const [from, to] = rangeRef.current
+      drag.current = { startX: e.clientX, fromMs: from, toMs: to, moved: false }
+    }
+  }, [rangeSelectMode, rangeSelectTs, setDateRangeSelection, setVisibleRange])
+
+  const onPointerMove = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+
+    if (rangeSelectMode) {
+      setHover(null)
+      if (selAnchorRef.current === null || pointers.current.size > 1) return
+      const ts = rangeSelectTs(e.clientX)
+      if (ts == null) return
+      const anchor = selAnchorRef.current
+      setDateRangeSelection([Math.min(anchor, ts), Math.max(anchor, ts)])
+      return
+    }
+
+    const p = pinch.current
+    if (p && pointers.current.size === 2) {
+      if (p.fired || p.startDist <= 0) return
+      const ratio = pinchDistance() / p.startDist
+      if (ratio >= PINCH_STEP || ratio <= 1 / PINCH_STEP) {
+        p.fired = true
+        const [a, b] = [...pointers.current.values()]
+        pinchZoom(ratio > 1 ? 'in' : 'out', (a.x + b.x) / 2)
+      }
+      return
+    }
+
+    const d = drag.current
+    if (d) {
+      const dx = e.clientX - d.startX
+      if (Math.abs(dx) > TAP_SLOP) { d.moved = true; setGrabbing(true) }
+      if (d.moved) {
+        setHover(null)
+        // Month/day windows are fixed; the swipe is resolved on release
+        if (zoomRef.current === 'year') {
+          const canvas = canvasRef.current
+          if (!canvas) return
+          const shift = -(dx / canvas.getBoundingClientRect().width) * (d.toMs - d.fromMs)
+          setVisibleRange([d.fromMs + shift, d.toMs + shift])
+        }
+        return
+      }
+    }
+
+    // Tooltips follow a hovering cursor/pen only; a finger has no hover, and a
+    // tap drills straight in.
+    if (e.pointerType !== 'touch') updateHover(e.clientX, e.clientY)
+  }, [rangeSelectMode, rangeSelectTs, setDateRangeSelection, setVisibleRange, pinchZoom, updateHover])
+
+  const endPointer = useCallback((e: React.PointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
+    if (!pointers.current.delete(e.pointerId)) return
+    if (pointers.current.size < 2) pinch.current = null
+    if (rangeSelectMode) return  // finalized by the window-level pointerup effect
+
+    const d = drag.current
+    drag.current = null
+    setGrabbing(false)
+    if (cancelled || !d || gestureConsumed.current) return
+
+    if (!d.moved) {
+      handleTap(e.clientX, e.clientY)
+      return
+    }
+    const level = zoomRef.current
+    const dx = e.clientX - d.startX
+    if ((level === 'month' || level === 'day') && Math.abs(dx) >= SWIPE_MIN) {
+      // Swiping left drags later time into view → next period
+      stepPeriod(dx < 0 ? 1 : -1)
+    }
+  }, [rangeSelectMode, handleTap, stepPeriod])
+
+  const onPointerUp = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => endPointer(e, false), [endPointer])
+  const onPointerCancel = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => endPointer(e, true), [endPointer])
+
+  const onPointerLeave = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
+    // With pointer capture, leave only fires for a free-hovering cursor (or on release)
+    if (pointers.current.size === 0 || e.pointerType !== 'touch') setHover(null)
+  }, [])
 
   // Zoom level tab click
   const handleLevelChange = useCallback((level: ZoomLevel) => {
@@ -969,6 +1081,7 @@ export default function TimelineCanvas() {
     setVisibleRange([newFrom, newTo])
     setZoomLevel(level)
   }, [setVisibleRange, setZoomLevel, setYearRange, setMonthRange, setSelectedPeriod])
+  levelChangeRef.current = handleLevelChange
 
   const panLeft = useCallback(() => {
     if (zoomRef.current === 'month') {
@@ -1199,11 +1312,14 @@ export default function TimelineCanvas() {
           style={{
             display: 'block', width: '100%', height: '100%',
             cursor: rangeSelectMode ? 'crosshair' : (grabbing ? 'grabbing' : 'default'),
+            // Gestures are ours: stop the browser panning/zooming the page instead
+            touchAction: 'none',
           }}
-          onMouseDown={onMouseDown}
-          onMouseMove={onMouseMove}
-          onMouseUp={onMouseUp}
-          onMouseLeave={onMouseLeave}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerCancel}
+          onPointerLeave={onPointerLeave}
         />
         {hover && (hoverInfo || hoverEvent) && (
           <div style={{

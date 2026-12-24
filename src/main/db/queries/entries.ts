@@ -67,69 +67,90 @@ export function deleteEntries(ids: number[]): void {
   getDb().prepare(`DELETE FROM entries WHERE id IN (${placeholders})`).run(...ids)
 }
 
-export function listAllEntries(opts: {
-  groupId?: number
+// Shared FROM/WHERE for the Files view: optional group scope plus the same
+// search filters the search bar produces, so the listing, its count and its
+// month headers always agree on which entries are in view.
+interface ListScope { groupId?: number; filters?: SearchFilters | null }
+
+function buildListScopeSql(opts: ListScope): { fromSql: string; whereSql: string; params: Record<string, unknown>; groupSql: string } {
+  const f = buildSearchFilterSql(opts.filters ?? {})
+  const clauses: string[] = []
+  if (f.whereSql) clauses.push(f.whereSql.replace(/^WHERE /, ''))
+  if (opts.groupId != null) clauses.push(`e.${groupFilterSql(opts.groupId)}`)
+  return {
+    fromSql: `entries e LEFT JOIN groups g ON g.id = e.group_id ${f.tagJoin}`,
+    whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '',
+    params: f.params,
+    // The tag-filter join can yield one row per matching tag; collapse those.
+    // Left off otherwise so the plain listing keeps using the timestamp index.
+    groupSql: f.tagJoin ? 'GROUP BY e.id' : '',
+  }
+}
+
+export function listAllEntries(opts: ListScope & {
   sortBy: 'date' | 'title' | 'type' | 'tag'
   sortDir: 'asc' | 'desc'
 } & PageParams): Entry[] {
   const dir = opts.sortDir === 'asc' ? 'ASC' : 'DESC'
-  const where = opts.groupId != null ? `WHERE e.${groupFilterSql(opts.groupId)}` : ''
+  const { fromSql, whereSql, params, groupSql } = buildListScopeSql(opts)
   // Pagination is optional: callers that omit limit/offset (or pass a non-number)
   // get the full result set. Binding an undefined @limit would otherwise make
   // SQLite throw "datatype mismatch", so only add the clause when we have a real
   // page to request.
   const paginated = Number.isFinite(opts.limit as number) && Number.isFinite(opts.offset as number)
   const pageSql = paginated ? 'LIMIT @limit OFFSET @offset' : ''
-  const params: Record<string, unknown> = paginated ? { limit: opts.limit, offset: opts.offset } : {}
+  if (paginated) { params.limit = opts.limit; params.offset = opts.offset }
 
   if (opts.sortBy === 'tag') {
-    // Sort by the alphabetically-first tag on each entry; entries with no tags always go last
+    // Sort by the alphabetically-first tag on each entry; entries with no tags always go last.
+    // Aliases differ from the tag *filter* join (et/gt) so both can coexist.
     return getDb().prepare(`
       SELECT e.*
-      FROM entries e
-      LEFT JOIN entry_tags et ON et.entry_id = e.id
-      LEFT JOIN tags t ON t.id = et.tag_id
-      ${where}
+      FROM ${fromSql}
+      LEFT JOIN entry_tags sort_et ON sort_et.entry_id = e.id
+      LEFT JOIN tags sort_t ON sort_t.id = sort_et.tag_id
+      ${whereSql}
       GROUP BY e.id
       ORDER BY
-        CASE WHEN MIN(t.name) IS NULL THEN 1 ELSE 0 END ASC,
-        MIN(t.name) ${dir},
-        e.timestamp DESC
+        CASE WHEN MIN(sort_t.name) IS NULL THEN 1 ELSE 0 END ASC,
+        MIN(sort_t.name) ${dir},
+        e.timestamp DESC, e.id DESC
       ${pageSql}
     `).all(params) as Entry[]
   }
 
-  const col = opts.sortBy === 'date' ? 'timestamp' : opts.sortBy === 'title' ? 'title' : 'type'
-  const tie = opts.sortBy === 'date' ? '' : ', timestamp DESC'
-  const simpleWhere = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : ''
+  const col = opts.sortBy === 'date' ? 'e.timestamp' : opts.sortBy === 'title' ? 'e.title' : 'e.type'
+  const tie = opts.sortBy === 'date' ? '' : ', e.timestamp DESC'
+  // The id tie-breaker keeps page boundaries stable between offset queries.
   return getDb().prepare(`
-    SELECT * FROM entries
-    ${simpleWhere}
-    ORDER BY ${col} ${dir}${tie}
+    SELECT e.* FROM ${fromSql}
+    ${whereSql}
+    ${groupSql}
+    ORDER BY ${col} ${dir}${tie}, e.id ${dir}
     ${pageSql}
   `).all(params) as Entry[]
 }
 
-export function countAllEntries(opts: { groupId?: number }): number {
-  const where = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : ''
-  const row = getDb().prepare(`SELECT COUNT(*) AS count FROM entries ${where}`).get() as { count: number }
+export function countAllEntries(opts: ListScope): number {
+  const { fromSql, whereSql, params } = buildListScopeSql(opts)
+  const row = getDb().prepare(`SELECT COUNT(DISTINCT e.id) AS count FROM ${fromSql} ${whereSql}`).get(params) as { count: number }
   return row.count
 }
 
 // Header/row skeleton for the Files view's date sort: how many entries fall in each
 // calendar month, without fetching the entries themselves. Same bucket convention as
 // the timeline histogram, so "July 2026" here means the same span it means there.
-export function getMonthBuckets(opts: { groupId?: number; sortDir: 'asc' | 'desc' }): MonthBucket[] {
+export function getMonthBuckets(opts: ListScope & { sortDir: 'asc' | 'desc' }): MonthBucket[] {
   const dir = opts.sortDir === 'asc' ? 'ASC' : 'DESC'
-  const where = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : ''
-  const bucketExpr = bucketExprSql('month')
+  const { fromSql, whereSql, params } = buildListScopeSql(opts)
+  const bucketExpr = bucketExprSql('month', 'e.timestamp')
   const rows = getDb().prepare(`
-    SELECT ${bucketExpr} AS bucket_start, COUNT(*) AS count
-    FROM entries
-    ${where}
+    SELECT ${bucketExpr} AS bucket_start, COUNT(DISTINCT e.id) AS count
+    FROM ${fromSql}
+    ${whereSql}
     GROUP BY bucket_start
     ORDER BY bucket_start ${dir}
-  `).all() as { bucket_start: number; count: number }[]
+  `).all(params) as { bucket_start: number; count: number }[]
   return rows.map(r => ({ bucketStart: r.bucket_start, count: r.count }))
 }
 

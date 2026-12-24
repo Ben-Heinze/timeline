@@ -1,6 +1,7 @@
 import React from 'react'
 import type { Entry, FileViewMode } from '../../shared/types'
 import { VolumeBadgeDot } from './VolumeBadge'
+import { usePress, type MenuPoint } from './usePress'
 
 export const THUMB_SIZE: Record<Exclude<FileViewMode, 'list'>, number> = {
   small: 84, medium: 132, large: 200,
@@ -54,17 +55,29 @@ export interface RowCommonProps {
   selected: boolean
   onSelect: (e: React.MouseEvent, entry: Entry) => void
   onActivate: (entry: Entry) => void
-  onContextMenu?: (e: React.MouseEvent, entry: Entry) => void
+  onContextMenu?: (e: MenuPoint, entry: Entry) => void
 }
 
-export const GridCell = React.memo(function GridCell({ entry, selected, onSelect, onActivate, onContextMenu, size }: RowCommonProps & { size: number }) {
+// Mouse: click selects, double-click opens, right-click menu.
+// Touch/pen: tap opens, long-press menu.
+function useItemPress({ entry, onSelect, onActivate, onContextMenu }: RowCommonProps) {
+  const { handlers, isTouch } = usePress(onContextMenu ? p => onContextMenu(p, entry) : undefined)
+  return {
+    ...handlers,
+    onClick: (e: React.MouseEvent) => { onSelect(e, entry); if (isTouch()) onActivate(entry) },
+    onDoubleClick: () => { if (!isTouch()) onActivate(entry) },
+    onContextMenu: onContextMenu ? (e: React.MouseEvent) => onContextMenu(e, entry) : undefined,
+  }
+}
+
+export const GridCell = React.memo(function GridCell({ size, ...props }: RowCommonProps & { size: number }) {
+  const { entry, selected } = props
+  const press = useItemPress(props)
   return (
     <div
       data-entry-id={entry.id}
       data-selected={selected ? '1' : '0'}
-      onClick={e => onSelect(e, entry)}
-      onDoubleClick={() => onActivate(entry)}
-      onContextMenu={onContextMenu ? e => onContextMenu(e, entry) : undefined}
+      {...press}
       style={{
         display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6,
         width: size + 20, padding: 8, borderRadius: 8,
@@ -87,14 +100,14 @@ export const GridCell = React.memo(function GridCell({ entry, selected, onSelect
   )
 })
 
-export const ListRow = React.memo(function ListRow({ entry, selected, onSelect, onActivate, onContextMenu }: RowCommonProps) {
+export const ListRow = React.memo(function ListRow(props: RowCommonProps) {
+  const { entry, selected } = props
+  const press = useItemPress(props)
   return (
     <div
       data-entry-id={entry.id}
       data-selected={selected ? '1' : '0'}
-      onClick={e => onSelect(e, entry)}
-      onDoubleClick={() => onActivate(entry)}
-      onContextMenu={onContextMenu ? e => onContextMenu(e, entry) : undefined}
+      {...press}
       style={{
         display: 'grid',
         gridTemplateColumns: '32px 1fr 90px 180px',

@@ -24,7 +24,7 @@ function fromDateInput(v: string): number | null {
 }
 
 export default function SearchBar() {
-  const { tags, setTags, setSearchFilters } = useStore()
+  const { tags, setTags, searchFilters, setSearchFilters } = useStore()
   const [text, setText] = useState('')
   const [open, setOpen] = useState(false)
   const [types, setTypes] = useState<Set<EntryType>>(new Set())
@@ -36,6 +36,13 @@ export default function SearchBar() {
   const wrapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => { window.api.tags.list().then(setTags) }, [setTags])
+
+  // Filters cleared from elsewhere (Files toolbar chip, search-results ✕):
+  // empty the inputs too so the bar doesn't show stale criteria.
+  useEffect(() => {
+    if (searchFilters !== null) return
+    setText(''); setTypes(new Set()); setFromDate(''); setToDate(''); setFileName(''); setSelectedTagIds(new Set())
+  }, [searchFilters])
 
   useEffect(() => {
     if (!open) return

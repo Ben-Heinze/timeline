@@ -86,7 +86,11 @@ export default function FilesView() {
     setActiveEntryId,
     selectedIds, setSelection, lastSelectedId,
     groups,
+    searchFilters, setSearchFilters,
   } = useStore()
+  // The search bar's filters scope this whole view (sorting and month headers
+  // still apply); the separate bottom search-results strip is hidden on this tab.
+  const filters = searchFilters
 
   const [viewMode, setViewMode] = useState<ViewMode>('medium')
   const [sortBy, setSortBy] = useState<SortBy>('date')
@@ -138,17 +142,17 @@ export default function FilesView() {
     bumpCacheVersion()
 
     const groupId = selectedGroupId ?? undefined
-    window.api.entries.listAllCount({ groupId }).then(count => {
+    window.api.entries.listAllCount({ groupId, filters }).then(count => {
       if (epochRef.current === epoch) setTotal(count)
     })
     if (sortBy === 'date') {
-      window.api.entries.monthBuckets({ groupId, sortDir }).then(buckets => {
+      window.api.entries.monthBuckets({ groupId, filters, sortDir }).then(buckets => {
         if (epochRef.current === epoch) setMonthBuckets(buckets)
       })
     } else {
       setMonthBuckets([])
     }
-  }, [selectedGroupId, sortBy, sortDir])
+  }, [selectedGroupId, filters, sortBy, sortDir])
 
   // Filter/sort identity changed: everything already loaded is invalid, and the
   // old scroll position/collapsed months are meaningless — reset to the top.
@@ -161,7 +165,7 @@ export default function FilesView() {
     reload()
     // scrollRef is a stable ref object; reload is recreated with these same deps
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedGroupId, sortBy, sortDir])
+  }, [selectedGroupId, filters, sortBy, sortDir])
 
   // An action was applied (tag/person edit, delete, group change, ingest) and
   // bumped refreshKey: refresh the data in place while keeping the user where
@@ -310,7 +314,7 @@ export default function FilesView() {
     for (let p = firstPage; p <= lastPage; p++) {
       if (pageCacheRef.current.has(p) || inFlightRef.current.has(p)) continue
       inFlightRef.current.add(p)
-      window.api.entries.listAll({ groupId, sortBy, sortDir, limit: PAGE_SIZE, offset: p * PAGE_SIZE }).then(page => {
+      window.api.entries.listAll({ groupId, filters, sortBy, sortDir, limit: PAGE_SIZE, offset: p * PAGE_SIZE }).then(page => {
         inFlightRef.current.delete(p)
         if (epochRef.current !== epoch) return
         pageCacheRef.current.set(p, page)
@@ -322,7 +326,7 @@ export default function FilesView() {
     // that invalidates the cache without changing total/scroll) forces the visible
     // pages to refetch. The loop skips already-cached/in-flight pages, so the
     // per-page bump on load can't spin — it just fills any still-missing pages.
-  }, [total, minVisibleIndex, maxVisibleIndex, selectedGroupId, sortBy, sortDir, cacheVersion])
+  }, [total, minVisibleIndex, maxVisibleIndex, selectedGroupId, filters, sortBy, sortDir, cacheVersion])
 
   const renderEntry = (entry: Entry) => {
     const selected = selectedIds.has(entry.id)
@@ -392,13 +396,34 @@ export default function FilesView() {
           </>
         )}
 
+        {filters && (
+          <>
+            <div style={{ width: 1, height: 18, background: 'var(--border)', margin: '0 4px' }} />
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: 6,
+              fontSize: 12, padding: '2px 4px 2px 8px', borderRadius: 10,
+              background: 'var(--bg-selected)', color: 'var(--text-2)',
+            }}>
+              Filtered
+              <button
+                onClick={() => setSearchFilters(null)}
+                title="Clear search filters"
+                style={{
+                  background: 'none', border: 'none', cursor: 'pointer',
+                  color: 'var(--text-3)', fontSize: 13, lineHeight: 1, padding: '0 4px',
+                }}
+              >✕</button>
+            </span>
+          </>
+        )}
+
         <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--text-3)' }}>
-          {total} {total === 1 ? 'item' : 'items'}
+          {total} {filters ? (total === 1 ? 'match' : 'matches') : (total === 1 ? 'item' : 'items')}
         </span>
       </div>
 
       {/* Recently Added */}
-      {recentTotal > 0 && (
+      {recentTotal > 0 && !filters && (
         <div style={{ borderBottom: '1px solid var(--border-light)', background: 'var(--bg-surface)', flexShrink: 0 }}>
           <header
             onClick={() => setRecentCollapsed(c => !c)}
@@ -444,7 +469,7 @@ export default function FilesView() {
             height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
             color: 'var(--text-4)', fontSize: 13,
           }}>
-            No entries
+            {filters ? 'No matches' : 'No entries'}
           </div>
         ) : (
           <div style={{ position: 'relative', height: totalHeight }}>

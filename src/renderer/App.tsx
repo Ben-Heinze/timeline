@@ -257,7 +257,10 @@ function IngestProgressBar() {
 function Main() {
   const { ingestProgress, syncProgress, selectedPeriod, selectedLocation, fileBrowserOpen, openJournalModal, activeView, setActiveView, searchFilters, settings, setSettings } = useStore()
   const browserOpen = fileBrowserOpen || selectedPeriod !== null || selectedLocation !== null
-  const bottomOpen = browserOpen || searchFilters !== null
+  // On the Files tab the search filters scope the main listing instead of
+  // opening the bottom search-results strip.
+  const searchStripOpen = searchFilters !== null && activeView !== 'files'
+  const bottomOpen = browserOpen || searchStripOpen
   const isSyncing = syncProgress !== null && syncProgress.phase !== 'done'
   const isImporting = ingestProgress !== null && !ingestProgress.done
   const [importPending, setImportPending] = useState<{ paths: string[]; preview: ImportPreview } | null>(null)

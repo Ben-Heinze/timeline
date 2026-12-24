@@ -597,53 +597,70 @@ function deleteEntries(ids) {
   const placeholders = ids.map(() => "?").join(", ");
   getDb().prepare(`DELETE FROM entries WHERE id IN (${placeholders})`).run(...ids);
 }
+function buildListScopeSql(opts) {
+  const f = buildSearchFilterSql(opts.filters ?? {});
+  const clauses = [];
+  if (f.whereSql) clauses.push(f.whereSql.replace(/^WHERE /, ""));
+  if (opts.groupId != null) clauses.push(`e.${groupFilterSql(opts.groupId)}`);
+  return {
+    fromSql: `entries e LEFT JOIN groups g ON g.id = e.group_id ${f.tagJoin}`,
+    whereSql: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "",
+    params: f.params,
+    // The tag-filter join can yield one row per matching tag; collapse those.
+    // Left off otherwise so the plain listing keeps using the timestamp index.
+    groupSql: f.tagJoin ? "GROUP BY e.id" : ""
+  };
+}
 function listAllEntries(opts) {
   const dir = opts.sortDir === "asc" ? "ASC" : "DESC";
-  const where = opts.groupId != null ? `WHERE e.${groupFilterSql(opts.groupId)}` : "";
+  const { fromSql, whereSql, params, groupSql } = buildListScopeSql(opts);
   const paginated = Number.isFinite(opts.limit) && Number.isFinite(opts.offset);
   const pageSql = paginated ? "LIMIT @limit OFFSET @offset" : "";
-  const params = paginated ? { limit: opts.limit, offset: opts.offset } : {};
+  if (paginated) {
+    params.limit = opts.limit;
+    params.offset = opts.offset;
+  }
   if (opts.sortBy === "tag") {
     return getDb().prepare(`
       SELECT e.*
-      FROM entries e
-      LEFT JOIN entry_tags et ON et.entry_id = e.id
-      LEFT JOIN tags t ON t.id = et.tag_id
-      ${where}
+      FROM ${fromSql}
+      LEFT JOIN entry_tags sort_et ON sort_et.entry_id = e.id
+      LEFT JOIN tags sort_t ON sort_t.id = sort_et.tag_id
+      ${whereSql}
       GROUP BY e.id
       ORDER BY
-        CASE WHEN MIN(t.name) IS NULL THEN 1 ELSE 0 END ASC,
-        MIN(t.name) ${dir},
-        e.timestamp DESC
+        CASE WHEN MIN(sort_t.name) IS NULL THEN 1 ELSE 0 END ASC,
+        MIN(sort_t.name) ${dir},
+        e.timestamp DESC, e.id DESC
       ${pageSql}
     `).all(params);
   }
-  const col = opts.sortBy === "date" ? "timestamp" : opts.sortBy === "title" ? "title" : "type";
-  const tie = opts.sortBy === "date" ? "" : ", timestamp DESC";
-  const simpleWhere = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : "";
+  const col = opts.sortBy === "date" ? "e.timestamp" : opts.sortBy === "title" ? "e.title" : "e.type";
+  const tie = opts.sortBy === "date" ? "" : ", e.timestamp DESC";
   return getDb().prepare(`
-    SELECT * FROM entries
-    ${simpleWhere}
-    ORDER BY ${col} ${dir}${tie}
+    SELECT e.* FROM ${fromSql}
+    ${whereSql}
+    ${groupSql}
+    ORDER BY ${col} ${dir}${tie}, e.id ${dir}
     ${pageSql}
   `).all(params);
 }
 function countAllEntries(opts) {
-  const where = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : "";
-  const row = getDb().prepare(`SELECT COUNT(*) AS count FROM entries ${where}`).get();
+  const { fromSql, whereSql, params } = buildListScopeSql(opts);
+  const row = getDb().prepare(`SELECT COUNT(DISTINCT e.id) AS count FROM ${fromSql} ${whereSql}`).get(params);
   return row.count;
 }
 function getMonthBuckets(opts) {
   const dir = opts.sortDir === "asc" ? "ASC" : "DESC";
-  const where = opts.groupId != null ? `WHERE ${groupFilterSql(opts.groupId)}` : "";
-  const bucketExpr = bucketExprSql("month");
+  const { fromSql, whereSql, params } = buildListScopeSql(opts);
+  const bucketExpr = bucketExprSql("month", "e.timestamp");
   const rows = getDb().prepare(`
-    SELECT ${bucketExpr} AS bucket_start, COUNT(*) AS count
-    FROM entries
-    ${where}
+    SELECT ${bucketExpr} AS bucket_start, COUNT(DISTINCT e.id) AS count
+    FROM ${fromSql}
+    ${whereSql}
     GROUP BY bucket_start
     ORDER BY bucket_start ${dir}
-  `).all();
+  `).all(params);
   return rows.map((r) => ({ bucketStart: r.bucket_start, count: r.count }));
 }
 const RECENTLY_ADDED_WINDOW_MS = 30 * 24 * 60 * 60 * 1e3;

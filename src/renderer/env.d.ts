@@ -38,9 +38,9 @@ interface Api {
     locations: () => Promise<Entry[]>
     search: (filters: SearchFilters, page: PageParams) => Promise<Entry[]>
     searchCount: (filters: SearchFilters) => Promise<number>
-    listAll: (opts: { groupId?: number; sortBy: 'date' | 'title' | 'type' | 'tag'; sortDir: 'asc' | 'desc' } & PageParams) => Promise<Entry[]>
-    listAllCount: (opts: { groupId?: number }) => Promise<number>
-    monthBuckets: (opts: { groupId?: number; sortDir: 'asc' | 'desc' }) => Promise<MonthBucket[]>
+    listAll: (opts: { groupId?: number; filters?: SearchFilters | null; sortBy: 'date' | 'title' | 'type' | 'tag'; sortDir: 'asc' | 'desc' } & PageParams) => Promise<Entry[]>
+    listAllCount: (opts: { groupId?: number; filters?: SearchFilters | null }) => Promise<number>
+    monthBuckets: (opts: { groupId?: number; filters?: SearchFilters | null; sortDir: 'asc' | 'desc' }) => Promise<MonthBucket[]>
     recentlyAdded: (opts: { groupId?: number; limit: number }) => Promise<Entry[]>
     recentlyAddedCount: (opts: { groupId?: number }) => Promise<number>
     references: (entryId: number) => Promise<Entry[]>
